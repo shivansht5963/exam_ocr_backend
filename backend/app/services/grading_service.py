@@ -127,7 +127,9 @@ async def _collect_forbidden_pii_values(
     )
     if roster is not None:
         if roster.roll_number:
-            vals.append(roster.roll_number)
+            rn = str(roster.roll_number).strip()
+            if not rn.isdigit() or len(rn) >= 5:
+                vals.append(rn)
         student = await db.scalar(
             select(Student).where(
                 Student.school_id == school_id,

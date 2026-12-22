@@ -825,3 +825,109 @@ async def test_roster_import_flags_concurrency_and_redaction(
         meta = item.get("metadata") or {}
         assert "signed_url" not in meta
         assert "password" not in meta
+
+
+async def test_roster_query_filters_and_csv_preview_active_student_conflict(
+    client: httpx.AsyncClient,
+    admin_auth: dict,
+    teacher_auth: dict,
+):
+    a_headers = auth_headers(admin_auth["access_token"])
+    t_headers = auth_headers(teacher_auth["access_token"])
+
+    # Create another class in a distinct term + subject + teacher to test filters and RBAC
+    cls_t2 = await client.post(
+        "/v1/classes",
+        headers=a_headers,
+        json={
+            "name": "Class Filter B",
+            "division": "B",
+            "term": "2026-T2",
+            "academic_year": "2026",
+        },
+    )
+    assert cls_t2.status_code == 201, cls_t2.text
+    cls_t2_id = cls_t2.json()["id"]
+
+    subj_t2 = await client.post(
+        "/v1/subjects",
+        headers=a_headers,
+        json={"code": "CHEM2", "name": "Chemistry II"},
+    )
+    assert subj_t2.status_code == 201, subj_t2.text
+
+    teacher2 = await client.post(
+        "/v1/admin/teachers",
+        headers=a_headers,
+        json={
+            "email": "teacher.filter@demo.school",
+            "full_name": "Filter Teacher",
+            "password": "FilterPass!2026",
+            "role": "TEACHER",
+            "reason": "Test teacher for roster filter isolation",
+        },
+    )
+    assert teacher2.status_code == 201, teacher2.text
+
+    assign = await client.put(
+        f"/v1/classes/{cls_t2_id}/teachers",
+        headers=a_headers,
+        json={
+            "assignments": [
+                {
+                    "teacher_id": teacher2.json()["id"],
+                    "subject_id": subj_t2.json()["id"],
+                }
+            ],
+            "reason": "Assign Class Filter B",
+        },
+    )
+    assert assign.status_code == 200, assign.text
+
+    me = (await client.get("/v1/me", headers=t_headers)).json()
+    cls_t1_id = me["classes"][0]["class_id"]
+
+    # GET /v1/classes?term= filters by term cleanly
+    c_t2 = await client.get("/v1/classes?term=2026-T2", headers=a_headers)
+    assert c_t2.status_code == 200
+    assert [c["id"] for c in c_t2.json()["items"]] == [cls_t2_id]
+
+    c_t1_teacher = await client.get("/v1/classes?term=2026-T1", headers=t_headers)
+    assert c_t1_teacher.status_code == 200
+    assert [c["id"] for c in c_t1_teacher.json()["items"]] == [cls_t1_id]
+
+    # GET /v1/subjects?class_id=&term= filters subjects and denies unassigned class_id
+    s_t2 = await client.get(f"/v1/subjects?class_id={cls_t2_id}&term=2026-T2", headers=a_headers)
+    assert s_t2.status_code == 200
+    assert [s["code"] for s in s_t2.json()["items"]] == ["CHEM2"]
+    assert (
+        await client.get(f"/v1/subjects?class_id={cls_t2_id}", headers=t_headers)
+    ).status_code == 403
+
+    # GET /v1/students?class_id=&term= filters students and denies unassigned class_id
+    st_t1 = await client.get(f"/v1/students?class_id={cls_t1_id}&term=2026-T1", headers=t_headers)
+    assert st_t1.status_code == 200
+    assert len(st_t1.json()["items"]) == 3
+    st_empty = await client.get(f"/v1/students?class_id={cls_t1_id}&term=2026-T2", headers=t_headers)
+    assert st_empty.status_code == 200
+    assert st_empty.json()["items"] == []
+    assert (
+        await client.get(f"/v1/students?class_id={cls_t2_id}", headers=t_headers)
+    ).status_code == 403
+
+    # CSV preview catches student already actively enrolled even with a brand-new roll_number
+    dup_student_csv = (
+        "roll_number,display_name,school_record_id\n"
+        "888,Student 101 Dup,DEMO-101\n"
+        "889,Brand New Student,DEMO-889\n"
+    )
+    prev = await client.post(
+        f"/v1/classes/{cls_t1_id}/imports",
+        headers=t_headers,
+        json={"mode": "preview", "csv_text": dup_student_csv},
+    )
+    assert prev.status_code == 200, prev.text
+    assert prev.json()["error_count"] == 1
+    assert prev.json()["valid_count"] == 1
+    assert prev.json()["rows"][0]["action"] == "ERROR"
+    assert "active enrolment" in prev.json()["rows"][0]["error"].lower()

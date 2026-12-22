@@ -23,6 +23,7 @@ from backend.app.core.errors import AppError
 from backend.app.db.models import (
     Consent,
     Enrolment,
+    Exam,
     SchoolClass,
     Student,
     Subject,
@@ -55,12 +56,15 @@ router = APIRouter(tags=["roster"])
 
 @router.get("/classes", response_model=CursorPage[ClassResponse])
 async def list_classes(
+    term: str | None = Query(default=None),
     cursor: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
     principal: Principal = Depends(get_current_principal),
     db: AsyncSession = Depends(get_db),
 ) -> CursorPage[ClassResponse]:
     stmt = select(SchoolClass).where(SchoolClass.school_id == principal.school_id)
+    if term is not None and term.strip():
+        stmt = stmt.where(SchoolClass.term == term.strip())
     if principal.role != UserRole.SCHOOL_ADMIN:
         assigned = await get_assigned_class_ids(
             db, school_id=principal.school_id, teacher_id=principal.teacher_id
@@ -147,12 +151,57 @@ async def create_class(
 
 @router.get("/subjects", response_model=CursorPage[SubjectResponse])
 async def list_subjects(
+    class_id: UUID | None = Query(default=None),
+    term: str | None = Query(default=None),
     cursor: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
     principal: Principal = Depends(get_current_principal),
     db: AsyncSession = Depends(get_db),
 ) -> CursorPage[SubjectResponse]:
     stmt = select(Subject).where(Subject.school_id == principal.school_id)
+    term_clean = term.strip() if term is not None and term.strip() else None
+    if class_id is not None or term_clean is not None:
+        if class_id is not None:
+            await verify_class_access(
+                db,
+                school_id=principal.school_id,
+                teacher=principal.teacher,
+                class_id=class_id,
+                allow_admin=True,
+            )
+        tc_sub = (
+            select(TeacherClass.subject_id)
+            .join(
+                SchoolClass,
+                (SchoolClass.school_id == TeacherClass.school_id)
+                & (SchoolClass.id == TeacherClass.class_id),
+            )
+            .where(TeacherClass.school_id == principal.school_id)
+        )
+        ex_sub = (
+            select(Exam.subject_id)
+            .join(
+                SchoolClass,
+                (SchoolClass.school_id == Exam.school_id)
+                & (SchoolClass.id == Exam.class_id),
+            )
+            .where(Exam.school_id == principal.school_id)
+        )
+        if principal.role != UserRole.SCHOOL_ADMIN:
+            assigned = await get_assigned_class_ids(
+                db, school_id=principal.school_id, teacher_id=principal.teacher_id
+            )
+            if not assigned:
+                return CursorPage(items=[], next_cursor=None)
+            tc_sub = tc_sub.where(TeacherClass.class_id.in_(assigned))
+            ex_sub = ex_sub.where(Exam.class_id.in_(assigned))
+        if class_id is not None:
+            tc_sub = tc_sub.where(TeacherClass.class_id == class_id)
+            ex_sub = ex_sub.where(Exam.class_id == class_id)
+        if term_clean is not None:
+            tc_sub = tc_sub.where(SchoolClass.term == term_clean)
+            ex_sub = ex_sub.where(SchoolClass.term == term_clean)
+        stmt = stmt.where(or_(Subject.id.in_(tc_sub), Subject.id.in_(ex_sub)))
     if cursor:
         ts, sid = decode_cursor(cursor)
         stmt = stmt.where(
@@ -224,22 +273,40 @@ async def create_subject(
 
 @router.get("/students", response_model=CursorPage[StudentResponse])
 async def list_students(
+    class_id: UUID | None = Query(default=None),
+    term: str | None = Query(default=None),
     cursor: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
     principal: Principal = Depends(get_current_principal),
     db: AsyncSession = Depends(get_db),
 ) -> CursorPage[StudentResponse]:
     stmt = select(Student).where(Student.school_id == principal.school_id)
+    term_clean = term.strip() if term is not None and term.strip() else None
+    assigned: list[UUID] | None = None
     if principal.role != UserRole.SCHOOL_ADMIN:
         assigned = await get_assigned_class_ids(
             db, school_id=principal.school_id, teacher_id=principal.teacher_id
         )
         if not assigned:
             return CursorPage(items=[], next_cursor=None)
-        enrolled_student_ids = select(Enrolment.student_id).where(
-            Enrolment.school_id == principal.school_id,
-            Enrolment.class_id.in_(assigned),
+    if class_id is not None:
+        await verify_class_access(
+            db,
+            school_id=principal.school_id,
+            teacher=principal.teacher,
+            class_id=class_id,
+            allow_admin=True,
         )
+    if assigned is not None or class_id is not None or term_clean is not None:
+        enrolled_student_ids = select(Enrolment.student_id).where(
+            Enrolment.school_id == principal.school_id
+        )
+        if assigned is not None:
+            enrolled_student_ids = enrolled_student_ids.where(Enrolment.class_id.in_(assigned))
+        if class_id is not None:
+            enrolled_student_ids = enrolled_student_ids.where(Enrolment.class_id == class_id)
+        if term_clean is not None:
+            enrolled_student_ids = enrolled_student_ids.where(Enrolment.term == term_clean)
         stmt = stmt.where(Student.id.in_(enrolled_student_ids))
 
     if cursor:
@@ -321,6 +388,7 @@ async def create_student(
 @router.get("/classes/{class_id}/students", response_model=CursorPage[EnrolmentResponse])
 async def list_class_students(
     class_id: UUID,
+    term: str | None = Query(default=None),
     cursor: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
     principal: Principal = Depends(get_current_principal),
@@ -344,6 +412,8 @@ async def list_class_students(
             Enrolment.class_id == class_id,
         )
     )
+    if term is not None and term.strip():
+        stmt = stmt.where(Enrolment.term == term.strip())
     if cursor:
         ts, eid = decode_cursor(cursor)
         stmt = stmt.where(
@@ -522,6 +592,24 @@ async def import_class_roster(
             )
         ).all()
     )
+    existing_active_records = set(
+        (
+            await db.scalars(
+                select(Student.school_record_id)
+                .join(
+                    Enrolment,
+                    (Enrolment.school_id == Student.school_id)
+                    & (Enrolment.student_id == Student.id),
+                )
+                .where(
+                    Enrolment.school_id == principal.school_id,
+                    Enrolment.class_id == class_id,
+                    Enrolment.term == term,
+                    Enrolment.status == "ACTIVE",
+                )
+            )
+        ).all()
+    )
 
     seen_rolls: set[str] = set()
     seen_records: set[str] = set()
@@ -540,6 +628,8 @@ async def import_class_roster(
             err = f"Duplicate active roll_number {roll!r}."
         elif rec_id in seen_records:
             err = f"Duplicate school_record_id {rec_id!r} in CSV."
+        elif rec_id in existing_active_records:
+            err = f"Student {rec_id!r} already has an active enrolment in this class and term."
 
         if err:
             error_count += 1

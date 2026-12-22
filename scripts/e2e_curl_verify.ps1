@@ -219,7 +219,9 @@ try {
     # T01 cross-teacher isolation -> 403
     $null = Invoke-CurlJson -Method "GET" -Url "$BaseUrl/v1/classes/$classId/students" -Token $tbTok -ExpectedStatus @(403)
 
-    $null = Invoke-CurlJson -Method "GET" -Url "$BaseUrl/v1/students" -Token $teacherTok
+    $null = Invoke-CurlJson -Method "GET" -Url "$BaseUrl/v1/classes?term=2026-T1" -Token $teacherTok
+    $null = Invoke-CurlJson -Method "GET" -Url "$BaseUrl/v1/subjects?class_id=$classId&term=2026-T1" -Token $teacherTok
+    $null = Invoke-CurlJson -Method "GET" -Url "$BaseUrl/v1/students?class_id=$classId&term=2026-T1" -Token $teacherTok
     $stSolo = Invoke-CurlJson -Method "POST" -Url "$BaseUrl/v1/students" -Token $teacherTok -Body (@{
         display_name = "Solo E2E"; school_record_id = "SOLO-$suffix"
     } | ConvertTo-Json -Compress) -ExpectedStatus @(201)
@@ -232,9 +234,9 @@ try {
     } | ConvertTo-Json -Compress)
 
     $csvPreview = Invoke-CurlJson -Method "POST" -Url "$BaseUrl/v1/classes/$classId/imports" -Token $teacherTok -Body (@{
-        mode = "preview"; csv_text = "roll_number,display_name,school_record_id`n201,Import Student,IMP-$suffix"
+        mode = "preview"; csv_text = "roll_number,display_name,school_record_id`n201,Import Student,IMP-$suffix`n998,Dup Active,DEMO-101"
     } | ConvertTo-Json -Compress)
-    if ($csvPreview.Json.valid_count -ne 1) { throw "CSV preview failed" }
+    if ($csvPreview.Json.valid_count -ne 1 -or $csvPreview.Json.error_count -ne 1) { throw "CSV preview active-student conflict check failed" }
 
     $classStudents = Invoke-CurlJson -Method "GET" -Url "$BaseUrl/v1/classes/$classId/students" -Token $teacherTok
     $student101Id = $classStudents.Json.items[0].student_id
@@ -446,6 +448,7 @@ cv2.imwrite(sys.argv[2], bgr)
     Write-Host "Live Groq grade mode=$($gradeLive.Json.mode) status=$($gradeLive.Status)"
     if ($gradeLive.Status -eq 200) {
         Write-Host "Groq draft validation_status=$($gradeLive.Json.draft.validation_status), raw_total=$($gradeLive.Json.draft.raw_total)"
+        if ($gradeLive.Json.draft.validation_status -ne "VALID") { throw "Expected VALID Groq grading draft" }
     }
     # Force worker fallback + test worker heartbeat/urls/fail/retry + manual takeover
     $gradeWorker = Invoke-CurlJson -Method "POST" -Url "$BaseUrl/v1/answers/$ansId/grade" -Token $teacherTok -Body '{"force_worker":true}' -ExpectedStatus @(202)

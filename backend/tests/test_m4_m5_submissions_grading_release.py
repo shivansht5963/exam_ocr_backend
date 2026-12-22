@@ -1390,3 +1390,100 @@ async def test_template_first_pagination_release_detail_and_groq_helpers(
         )
         is None
     )
+
+
+async def test_short_numeric_roll_not_flagged_as_pii_while_long_or_alpha_roll_is(
+    db_session: AsyncSession,
+):
+    from backend.app.db.models import School
+    from backend.app.services.grading_service import _collect_forbidden_pii_values
+
+    school = await db_session.scalar(select(School))
+    assert school is not None
+    roster = await db_session.scalar(
+        select(ExamRoster).where(ExamRoster.school_id == school.id)
+    )
+    if roster is None:
+        # Build minimal roster row via existing seeded student/exam/class
+        from backend.app.db.models import Enrolment, Exam, ExamVersion, SchoolClass, Subject, Teacher
+        from shared.schemas import CaptureMode, ExamState
+
+        sc = await db_session.scalar(select(SchoolClass).where(SchoolClass.school_id == school.id))
+        subj = await db_session.scalar(select(Subject).where(Subject.school_id == school.id))
+        teacher = await db_session.scalar(select(Teacher).where(Teacher.school_id == school.id))
+        enrol = await db_session.scalar(select(Enrolment).where(Enrolment.school_id == school.id))
+        assert sc is not None and subj is not None and teacher is not None and enrol is not None
+        ex = Exam(
+            school_id=school.id,
+            class_id=sc.id,
+            subject_id=subj.id,
+            created_by_teacher_id=teacher.id,
+            title="PII Guard Exam",
+            capture_mode=CaptureMode.ORDINARY_PAPER,
+            total_marks=Decimal("10.00"),
+            state=ExamState.PUBLISHED,
+        )
+        db_session.add(ex)
+        await db_session.flush()
+        ev = ExamVersion(
+            school_id=school.id,
+            exam_id=ex.id,
+            paper_revision=1,
+            capture_mode=CaptureMode.ORDINARY_PAPER,
+            total_marks=Decimal("10.00"),
+        )
+        db_session.add(ev)
+        await db_session.flush()
+        roster = ExamRoster(
+            school_id=school.id,
+            exam_version_id=ev.id,
+            enrolment_id=enrol.id,
+            student_id=enrol.student_id,
+            roll_number="101",
+        )
+        db_session.add(roster)
+        await db_session.flush()
+
+    from shared.schemas import CaptureMode, SubmissionState
+
+    sub = Submission(
+        school_id=school.id,
+        exam_id=roster.exam_version_id,
+        exam_version_id=roster.exam_version_id,
+        exam_roster_id=roster.id,
+        capture_mode=CaptureMode.ORDINARY_PAPER,
+        state=SubmissionState.NEEDS_REVIEW,
+    )
+    # 1. Short 3-digit roll_number ("101") must NOT poison numeric transcripts like "101 degrees"
+    roster.roll_number = "101"
+    await db_session.flush()
+    vals_short = await _collect_forbidden_pii_values(db_session, school_id=school.id, sub=sub)
+    assert "101" not in vals_short
+    assert school.name in vals_short
+
+    # Validating outbound prompt containing "101 degrees" succeeds without false PII leak
+    gc = GroqClient(Settings(CLOUD_AI_ENABLED=False))
+    req = LiveGradingRequest(
+        answer_id="00000000-0000-0000-0000-000000000101",
+        text_revision=1,
+        key_version=1,
+        question_label="Q1",
+        question_text="What is the boiling point of brine?",
+        reference_answer="Around 101 degrees Celsius.",
+        max_marks=Decimal("2.0"),
+        mark_step=Decimal("0.5"),
+        transcript_text="It boils at 101 degrees due to dissolved salt.",
+        criteria=[RubricCriterionDef(id="c1", description="Correct point", max_marks=Decimal("2.0"))],
+    )
+    assert await gc.grade_answer(req, forbidden_values=vals_short) is None  # no ValueError
+
+    # 2. Longer numeric (>=5 digits) or alphanumeric roll_number IS still protected as PII
+    roster.roll_number = "ROLL-101"
+    await db_session.flush()
+    vals_alpha = await _collect_forbidden_pii_values(db_session, school_id=school.id, sub=sub)
+    assert "ROLL-101" in vals_alpha
+
+    roster.roll_number = "10123"
+    await db_session.flush()
+    vals_long = await _collect_forbidden_pii_values(db_session, school_id=school.id, sub=sub)
+    assert "10123" in vals_long

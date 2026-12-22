@@ -55,7 +55,7 @@ ml_lite_backend/
 2. **Install backend + CPU worker dependencies:**
    ```powershell
    pip install -r backend/requirements.txt
-   pip install httpx pydantic pypdf opencv-python-headless numpy Pillow pytest pytest-anyio
+   pip install httpx pydantic pypdf opencv-python-headless numpy Pillow pytest anyio
    ```
 3. **Run the automated test suite:**
    ```powershell
