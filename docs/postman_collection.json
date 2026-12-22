@@ -1,0 +1,1096 @@
+{
+  "info": {
+    "name": "ML Lite Exam Management Backend v1",
+    "_postman_id": "a6f7f8c2-1d9d-4c8b-9f0d-112233445566",
+    "description": "Complete Postman v2.1 collection covering Milestones 1-7 (/v1 REST API, two-stage uploads, printed PDFs, worker pull protocol, rubric grading, immutable releases, formula-safe CSV export, feature-flagged Question Banks & Handwriting Profiles).",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "base_url", "value": "http://127.0.0.1:8000" },
+    { "key": "access_token", "value": "" },
+    { "key": "refresh_token", "value": "" },
+    { "key": "admin_access_token", "value": "" },
+    { "key": "worker_token", "value": "dev-worker-token-local" },
+    { "key": "class_id", "value": "" },
+    { "key": "subject_id", "value": "" },
+    { "key": "student_id", "value": "" },
+    { "key": "enrolment_id", "value": "" },
+    { "key": "consent_id", "value": "" },
+    { "key": "teacher_id", "value": "" },
+    { "key": "media_id", "value": "" },
+    { "key": "upload_url", "value": "" },
+    { "key": "exam_id", "value": "" },
+    { "key": "exam_etag", "value": "1" },
+    { "key": "question_id", "value": "" },
+    { "key": "answer_key_id", "value": "" },
+    { "key": "exam_roster_id", "value": "" },
+    { "key": "submission_id", "value": "" },
+    { "key": "submission_etag", "value": "1" },
+    { "key": "answer_id", "value": "" },
+    { "key": "answer_etag", "value": "1" },
+    { "key": "page_id", "value": "" },
+    { "key": "job_id", "value": "" },
+    { "key": "lease_token", "value": "" },
+    { "key": "bank_id", "value": "" },
+    { "key": "question_version_id", "value": "" },
+    { "key": "sheet_code", "value": "" },
+    { "key": "capture_sheet_id", "value": "" },
+    { "key": "sample_id", "value": "" },
+    { "key": "writing_sample_id", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "01. Health & Auth",
+      "item": [
+        {
+          "name": "GET /v1/health",
+          "request": {
+            "method": "GET",
+            "url": "{{base_url}}/v1/health"
+          }
+        },
+        {
+          "name": "POST /v1/auth/login (Teacher)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "if (pm.response.code === 200) {",
+                  "  const d = pm.response.json();",
+                  "  pm.collectionVariables.set('access_token', d.access_token);",
+                  "  pm.collectionVariables.set('refresh_token', d.refresh_token);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"teacher@demo.school\",\n  \"password\": \"TeacherDemo!2026\"\n}"
+            },
+            "url": "{{base_url}}/v1/auth/login"
+          }
+        },
+        {
+          "name": "POST /v1/auth/login (School Admin)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "if (pm.response.code === 200) {",
+                  "  const d = pm.response.json();",
+                  "  pm.collectionVariables.set('admin_access_token', d.access_token);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"admin@demo.school\",\n  \"password\": \"AdminDemo!2026\"\n}"
+            },
+            "url": "{{base_url}}/v1/auth/login"
+          }
+        },
+        {
+          "name": "POST /v1/auth/refresh",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refresh_token\": \"{{refresh_token}}\"\n}"
+            },
+            "url": "{{base_url}}/v1/auth/refresh"
+          }
+        },
+        {
+          "name": "GET /v1/me",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "if (pm.response.code === 200) {",
+                  "  const d = pm.response.json();",
+                  "  if (d.classes && d.classes.length > 0) {",
+                  "    pm.collectionVariables.set('class_id', d.classes[0].class_id);",
+                  "    pm.collectionVariables.set('subject_id', d.classes[0].subject_id);",
+                  "  }",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{access_token}}" }],
+            "url": "{{base_url}}/v1/me"
+          }
+        },
+        {
+          "name": "POST /v1/auth/logout",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{}" },
+            "url": "{{base_url}}/v1/auth/logout"
+          }
+        }
+      ]
+    },
+    {
+      "name": "02. Admin & RBAC",
+      "item": [
+        {
+          "name": "POST /v1/admin/teachers",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{admin_access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"new.teacher@demo.school\",\n  \"password\": \"TeacherNew!2026\",\n  \"full_name\": \"New Teacher\",\n  \"role\": \"TEACHER\",\n  \"reason\": \"New semester onboarding\"\n}"
+            },
+            "url": "{{base_url}}/v1/admin/teachers"
+          }
+        },
+        {
+          "name": "PATCH /v1/admin/teachers/{teacher_id}",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{admin_access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"is_active\": true,\n  \"reason\": \"Re-activate teacher\"\n}"
+            },
+            "url": "{{base_url}}/v1/admin/teachers/{{teacher_id}}"
+          }
+        },
+        {
+          "name": "PUT /v1/classes/{class_id}/teachers",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{admin_access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"assignments\": [\n    { \"teacher_id\": \"{{teacher_id}}\", \"subject_id\": \"{{subject_id}}\" }\n  ],\n  \"reason\": \"Assign class\"\n}"
+            },
+            "url": "{{base_url}}/v1/classes/{{class_id}}/teachers"
+          }
+        },
+        {
+          "name": "GET /v1/admin/audit",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{admin_access_token}}" }],
+            "url": "{{base_url}}/v1/admin/audit?limit=20"
+          }
+        },
+        {
+          "name": "POST /v1/admin/retention/purge",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{admin_access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"reason\": \"Manual retention sweep\"\n}" },
+            "url": "{{base_url}}/v1/admin/retention/purge"
+          }
+        }
+      ]
+    },
+    {
+      "name": "03. Classes, Subjects, Roster & Consents",
+      "item": [
+        {
+          "name": "GET /v1/classes",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{access_token}}" }],
+            "url": "{{base_url}}/v1/classes"
+          }
+        },
+        {
+          "name": "POST /v1/classes (Admin)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{admin_access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Class 11-A\",\n  \"division\": \"A\",\n  \"term\": \"2026-T2\",\n  \"academic_year\": \"2026\"\n}"
+            },
+            "url": "{{base_url}}/v1/classes"
+          }
+        },
+        {
+          "name": "GET /v1/subjects",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{access_token}}" }],
+            "url": "{{base_url}}/v1/subjects"
+          }
+        },
+        {
+          "name": "POST /v1/subjects (Admin)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{admin_access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"PHY101\",\n  \"name\": \"Physics\"\n}"
+            },
+            "url": "{{base_url}}/v1/subjects"
+          }
+        },
+        {
+          "name": "GET /v1/students",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{access_token}}" }],
+            "url": "{{base_url}}/v1/students"
+          }
+        },
+        {
+          "name": "POST /v1/students",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"display_name\": \"Student 105\",\n  \"school_record_id\": \"DEMO-105\"\n}"
+            },
+            "url": "{{base_url}}/v1/students"
+          }
+        },
+        {
+          "name": "GET /v1/classes/{class_id}/students",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{access_token}}" }],
+            "url": "{{base_url}}/v1/classes/{{class_id}}/students"
+          }
+        },
+        {
+          "name": "POST /v1/classes/{class_id}/students",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"display_name\": \"Student 106\",\n  \"school_record_id\": \"DEMO-106\",\n  \"roll_number\": \"106\"\n}"
+            },
+            "url": "{{base_url}}/v1/classes/{{class_id}}/students"
+          }
+        },
+        {
+          "name": "POST /v1/classes/{class_id}/imports",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"mode\": \"preview\",\n  \"csv_text\": \"roll_number,display_name,school_record_id\\n107,Student 107,DEMO-107\"\n}"
+            },
+            "url": "{{base_url}}/v1/classes/{{class_id}}/imports"
+          }
+        },
+        {
+          "name": "PATCH /v1/enrolments/{enrolment_id}",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"status\": \"ACTIVE\"\n}" },
+            "url": "{{base_url}}/v1/enrolments/{{enrolment_id}}"
+          }
+        },
+        {
+          "name": "GET /v1/students/{student_id}/consents",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{access_token}}" }],
+            "url": "{{base_url}}/v1/students/{{student_id}}/consents"
+          }
+        },
+        {
+          "name": "POST /v1/students/{student_id}/consents",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"purpose\": \"RESEARCH_EXPORT\",\n  \"policy_revision\": \"2026.1\",\n  \"evidence_ref\": \"signed-form-101\"\n}"
+            },
+            "url": "{{base_url}}/v1/students/{{student_id}}/consents"
+          }
+        },
+        {
+          "name": "POST /v1/consents/{consent_id}/withdraw",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"reason\": \"Parent requested withdrawal\"\n}" },
+            "url": "{{base_url}}/v1/consents/{{consent_id}}/withdraw"
+          }
+        }
+      ]
+    },
+    {
+      "name": "04. Media Two-Stage Uploads",
+      "item": [
+        {
+          "name": "POST /v1/uploads/presign",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Idempotency-Key", "value": "presign-demo-1" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"purpose\": \"SUBMISSION_PAGE\",\n  \"mime_type\": \"image/png\",\n  \"size_bytes\": 256\n}"
+            },
+            "url": "{{base_url}}/v1/uploads/presign"
+          }
+        },
+        {
+          "name": "POST /v1/uploads/{media_id}/confirm",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Idempotency-Key", "value": "confirm-demo-1" }
+            ],
+            "url": "{{base_url}}/v1/uploads/{{media_id}}/confirm"
+          }
+        },
+        {
+          "name": "GET /v1/uploads/{media_id}",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{access_token}}" }],
+            "url": "{{base_url}}/v1/uploads/{{media_id}}"
+          }
+        },
+        {
+          "name": "GET /v1/media/{media_id}/access",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{access_token}}" }],
+            "url": "{{base_url}}/v1/media/{{media_id}}/access"
+          }
+        },
+        {
+          "name": "DELETE /v1/media/{media_id}",
+          "request": {
+            "method": "DELETE",
+            "header": [{ "key": "Authorization", "value": "Bearer {{access_token}}" }],
+            "url": "{{base_url}}/v1/media/{{media_id}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "05. Exams, Keys, Publish & Print",
+      "item": [
+        {
+          "name": "GET /v1/exams",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{access_token}}" }],
+            "url": "{{base_url}}/v1/exams"
+          }
+        },
+        {
+          "name": "POST /v1/exams",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"class_id\": \"{{class_id}}\",\n  \"subject_id\": \"{{subject_id}}\",\n  \"title\": \"Unit Test 1\",\n  \"capture_mode\": \"TEMPLATE_FIRST\",\n  \"total_marks\": \"4.0\"\n}"
+            },
+            "url": "{{base_url}}/v1/exams"
+          }
+        },
+        {
+          "name": "GET /v1/exams/{exam_id}",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{access_token}}" }],
+            "url": "{{base_url}}/v1/exams/{{exam_id}}"
+          }
+        },
+        {
+          "name": "PATCH /v1/exams/{exam_id}",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "If-Match", "value": "\"{{exam_etag}}\"" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"Unit Test 1 Updated\"\n}"
+            },
+            "url": "{{base_url}}/v1/exams/{{exam_id}}"
+          }
+        },
+        {
+          "name": "POST /v1/exams/{exam_id}/questions",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"label\": \"Q1\",\n  \"prompt_text\": \"Explain binary search complexity.\",\n  \"max_marks\": \"4.0\",\n  \"mark_step\": \"0.5\"\n}"
+            },
+            "url": "{{base_url}}/v1/exams/{{exam_id}}/questions"
+          }
+        },
+        {
+          "name": "PATCH /v1/questions/{question_id}",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"prompt_text\": \"Explain binary search and its Big-O time complexity.\"\n}"
+            },
+            "url": "{{base_url}}/v1/questions/{{question_id}}"
+          }
+        },
+        {
+          "name": "PUT /v1/questions/{question_id}/answer-key",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"source\": \"TEACHER_TYPED\",\n  \"reference_text\": \"Binary search halves a sorted array each step, achieving O(log n) time.\",\n  \"criteria\": [\n    { \"id\": \"c1\", \"description\": \"Sorted array & halving\", \"max_marks\": \"2.0\", \"alternatives\": [] },\n    { \"id\": \"c2\", \"description\": \"O(log n) complexity\", \"max_marks\": \"2.0\", \"alternatives\": [] }\n  ]\n}"
+            },
+            "url": "{{base_url}}/v1/questions/{{question_id}}/answer-key"
+          }
+        },
+        {
+          "name": "POST /v1/answer-keys/{answer_key_id}/approve",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{access_token}}" }],
+            "url": "{{base_url}}/v1/answer-keys/{{answer_key_id}}/approve"
+          }
+        },
+        {
+          "name": "POST /v1/exams/{exam_id}/publish",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{}" },
+            "url": "{{base_url}}/v1/exams/{{exam_id}}/publish"
+          }
+        },
+        {
+          "name": "GET /v1/exams/{exam_id}/print (Student PDF)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{access_token}}" }],
+            "url": "{{base_url}}/v1/exams/{{exam_id}}/print?variant=student&format=pdf"
+          }
+        },
+        {
+          "name": "GET /v1/exams/{exam_id}/print (JSON Layout)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{access_token}}" }],
+            "url": "{{base_url}}/v1/exams/{{exam_id}}/print?variant=student&format=json"
+          }
+        }
+      ]
+    },
+    {
+      "name": "06. Submissions, Grading, Approval & Release",
+      "item": [
+        {
+          "name": "POST /v1/exams/{exam_id}/submissions",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Idempotency-Key", "value": "sub-create-1" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"exam_roster_id\": \"{{exam_roster_id}}\"\n}"
+            },
+            "url": "{{base_url}}/v1/exams/{{exam_id}}/submissions"
+          }
+        },
+        {
+          "name": "GET /v1/exams/{exam_id}/submissions",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{access_token}}" }],
+            "url": "{{base_url}}/v1/exams/{{exam_id}}/submissions"
+          }
+        },
+        {
+          "name": "PUT /v1/submissions/{submission_id}/pages",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"media_ids\": [\"{{media_id}}\"]\n}"
+            },
+            "url": "{{base_url}}/v1/submissions/{{submission_id}}/pages"
+          }
+        },
+        {
+          "name": "POST /v1/submissions/{submission_id}/process",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Idempotency-Key", "value": "sub-proc-1" }
+            ],
+            "body": { "mode": "raw", "raw": "{}" },
+            "url": "{{base_url}}/v1/submissions/{{submission_id}}/process"
+          }
+        },
+        {
+          "name": "GET /v1/submissions/{submission_id}",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{access_token}}" }],
+            "url": "{{base_url}}/v1/submissions/{{submission_id}}"
+          }
+        },
+        {
+          "name": "PATCH /v1/answers/{answer_id}/spans",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "If-Match", "value": "\"{{answer_etag}}\"" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"mapping_status\": \"MAPPED\",\n  \"spans\": [\n    {\n      \"page_id\": \"{{page_id}}\",\n      \"span_order\": 1,\n      \"norm_bbox\": { \"x\": 0.1, \"y\": 0.2, \"w\": 0.8, \"h\": 0.2 },\n      \"source\": \"TEACHER_MANUAL\",\n      \"is_confirmed\": true\n    }\n  ]\n}"
+            },
+            "url": "{{base_url}}/v1/answers/{{answer_id}}/spans"
+          }
+        },
+        {
+          "name": "PATCH /v1/answers/{answer_id}/text",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "If-Match", "value": "\"{{answer_etag}}\"" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"transcript_text\": \"Binary search halves a sorted array and runs in O(log n) time.\",\n  \"edit_reason\": \"Teacher verified OCR\"\n}"
+            },
+            "url": "{{base_url}}/v1/answers/{{answer_id}}/text"
+          }
+        },
+        {
+          "name": "POST /v1/submissions/{submission_id}/manual",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"reason\": \"Manual marking takeover\"\n}" },
+            "url": "{{base_url}}/v1/submissions/{{submission_id}}/manual"
+          }
+        },
+        {
+          "name": "POST /v1/answers/{answer_id}/grade",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"force_worker\": false\n}" },
+            "url": "{{base_url}}/v1/answers/{{answer_id}}/grade"
+          }
+        },
+        {
+          "name": "PUT /v1/answers/{answer_id}/decision",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "If-Match", "value": "\"{{answer_etag}}\"" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"criterion_marks\": [\n    { \"id\": \"c1\", \"marks\": \"2.0\", \"evidence\": \"halves a sorted array\" },\n    { \"id\": \"c2\", \"marks\": \"2.0\", \"evidence\": \"O(log n)\" }\n  ],\n  \"is_counted\": true\n}"
+            },
+            "url": "{{base_url}}/v1/answers/{{answer_id}}/decision"
+          }
+        },
+        {
+          "name": "POST /v1/submissions/{submission_id}/approve",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "If-Match", "value": "\"{{submission_etag}}\"" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{}" },
+            "url": "{{base_url}}/v1/submissions/{{submission_id}}/approve"
+          }
+        },
+        {
+          "name": "GET /v1/exams/{exam_id}/roster",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{access_token}}" }],
+            "url": "{{base_url}}/v1/exams/{{exam_id}}/roster"
+          }
+        },
+        {
+          "name": "PATCH /v1/exam-roster/{roster_id}",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"attendance_status\": \"ABSENT\"\n}"
+            },
+            "url": "{{base_url}}/v1/exam-roster/{{exam_roster_id}}"
+          }
+        },
+        {
+          "name": "POST /v1/submissions/{submission_id}/reopen",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "If-Match", "value": "\"{{submission_etag}}\"" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"Re-check partial marks\"\n}"
+            },
+            "url": "{{base_url}}/v1/submissions/{{submission_id}}/reopen"
+          }
+        },
+        {
+          "name": "POST /v1/exams/{exam_id}/results/publish",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Idempotency-Key", "value": "pub-results-1" }
+            ],
+            "body": { "mode": "raw", "raw": "{}" },
+            "url": "{{base_url}}/v1/exams/{{exam_id}}/results/publish"
+          }
+        },
+        {
+          "name": "GET /v1/exams/{exam_id}/results",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{access_token}}" }],
+            "url": "{{base_url}}/v1/exams/{{exam_id}}/results"
+          }
+        },
+        {
+          "name": "GET /v1/exams/{exam_id}/results.csv",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{access_token}}" }],
+            "url": "{{base_url}}/v1/exams/{{exam_id}}/results.csv"
+          }
+        }
+      ]
+    },
+    {
+      "name": "07. Jobs & Worker Pull Protocol",
+      "item": [
+        {
+          "name": "GET /v1/ai/status",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{access_token}}" }],
+            "url": "{{base_url}}/v1/ai/status"
+          }
+        },
+        {
+          "name": "GET /v1/jobs/{job_id}",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{access_token}}" }],
+            "url": "{{base_url}}/v1/jobs/{{job_id}}"
+          }
+        },
+        {
+          "name": "POST /v1/jobs/{job_id}/retry",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"reason\": \"Retry after worker restart\"\n}" },
+            "url": "{{base_url}}/v1/jobs/{{job_id}}/retry"
+          }
+        },
+        {
+          "name": "POST /v1/worker/jobs/claim",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{worker_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"worker_id\": \"postman-worker-1\",\n  \"skills\": [\"VERIFY_MEDIA\", \"EXTRACT_PDF_TEXT\", \"MAP_SUBMISSION_PAGES\", \"SLICE_CAPTURE_GRID\"],\n  \"max_jobs\": 1\n}"
+            },
+            "url": "{{base_url}}/v1/worker/jobs/claim"
+          }
+        },
+        {
+          "name": "POST /v1/worker/jobs/{job_id}/heartbeat",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{worker_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"worker_id\": \"postman-worker-1\",\n  \"lease_token\": \"{{lease_token}}\"\n}"
+            },
+            "url": "{{base_url}}/v1/worker/jobs/{{job_id}}/heartbeat"
+          }
+        },
+        {
+          "name": "POST /v1/worker/jobs/{job_id}/urls",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{worker_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"worker_id\": \"postman-worker-1\",\n  \"lease_token\": \"{{lease_token}}\",\n  \"media_ids\": [\"{{media_id}}\"]\n}"
+            },
+            "url": "{{base_url}}/v1/worker/jobs/{{job_id}}/urls"
+          }
+        },
+        {
+          "name": "POST /v1/worker/jobs/{job_id}/result",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{worker_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"worker_id\": \"postman-worker-1\",\n  \"lease_token\": \"{{lease_token}}\",\n  \"result_digest\": \"sha256-placeholder\",\n  \"output\": {}\n}"
+            },
+            "url": "{{base_url}}/v1/worker/jobs/{{job_id}}/result"
+          }
+        },
+        {
+          "name": "POST /v1/worker/jobs/{job_id}/fail",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{worker_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"worker_id\": \"postman-worker-1\",\n  \"lease_token\": \"{{lease_token}}\",\n  \"error_code\": \"TRANSIENT_ERROR\",\n  \"error_message\": \"Temporary failure\",\n  \"retryable\": true\n}"
+            },
+            "url": "{{base_url}}/v1/worker/jobs/{{job_id}}/fail"
+          }
+        }
+      ]
+    },
+    {
+      "name": "08. M6 Question Banks (Flagged)",
+      "item": [
+        {
+          "name": "POST /v1/question-banks",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"subject_id\": \"{{subject_id}}\",\n  \"title\": \"CS101 Question Bank\",\n  \"media_ids\": [\"{{media_id}}\"]\n}"
+            },
+            "url": "{{base_url}}/v1/question-banks"
+          }
+        },
+        {
+          "name": "POST /v1/question-banks/{bank_id}/analyze",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"use_cloud_ai\": true\n}" },
+            "url": "{{base_url}}/v1/question-banks/{{bank_id}}/analyze"
+          }
+        },
+        {
+          "name": "GET /v1/question-banks/{bank_id}",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{access_token}}" }],
+            "url": "{{base_url}}/v1/question-banks/{{bank_id}}"
+          }
+        },
+        {
+          "name": "POST /v1/question-banks/{bank_id}/save",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"approve_all\": true\n}" },
+            "url": "{{base_url}}/v1/question-banks/{{bank_id}}/save"
+          }
+        },
+        {
+          "name": "POST /v1/exams/{exam_id}/import-questions",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"question_version_ids\": [\"{{question_version_id}}\"],\n  \"update_exam_total_marks\": true,\n  \"is_required\": true\n}"
+            },
+            "url": "{{base_url}}/v1/exams/{{exam_id}}/import-questions"
+          }
+        },
+        {
+          "name": "POST /v1/questions/{question_id}/generate-key",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"use_cloud_ai\": true\n}" },
+            "url": "{{base_url}}/v1/questions/{{question_id}}/generate-key"
+          }
+        }
+      ]
+    },
+    {
+      "name": "09. M7 Handwriting Profiles & Exports (Flagged)",
+      "item": [
+        {
+          "name": "GET /v1/students/{student_id}/grid-template",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{access_token}}" }],
+            "url": "{{base_url}}/v1/students/{{student_id}}/grid-template?format=pdf"
+          }
+        },
+        {
+          "name": "POST /v1/students/{student_id}/capture-sheets",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sheet_code\": \"{{sheet_code}}\",\n  \"media_id\": \"{{media_id}}\"\n}"
+            },
+            "url": "{{base_url}}/v1/students/{{student_id}}/capture-sheets"
+          }
+        },
+        {
+          "name": "GET /v1/students/{student_id}/samples",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{access_token}}" }],
+            "url": "{{base_url}}/v1/students/{{student_id}}/samples"
+          }
+        },
+        {
+          "name": "POST /v1/students/{student_id}/samples",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"capture_sheet_id\": \"{{capture_sheet_id}}\",\n  \"char_label\": \"A\",\n  \"char_category\": \"UPPER\",\n  \"sample_index\": 1\n}"
+            },
+            "url": "{{base_url}}/v1/students/{{student_id}}/samples"
+          }
+        },
+        {
+          "name": "PATCH /v1/samples/{sample_id}",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"is_accepted\": true,\n  \"char_label\": \"s\"\n}"
+            },
+            "url": "{{base_url}}/v1/samples/{{sample_id}}"
+          }
+        },
+        {
+          "name": "POST /v1/students/{student_id}/writing-samples",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"prompt_text\": \"Copy the paragraph clearly.\",\n  \"media_id\": \"{{media_id}}\"\n}"
+            },
+            "url": "{{base_url}}/v1/students/{{student_id}}/writing-samples"
+          }
+        },
+        {
+          "name": "PATCH /v1/writing-samples/{writing_sample_id}",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"verified_text\": \"The model cat sat on the mat.\"\n}"
+            },
+            "url": "{{base_url}}/v1/writing-samples/{{writing_sample_id}}"
+          }
+        },
+        {
+          "name": "GET /v1/students/{student_id}/profile",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{access_token}}" }],
+            "url": "{{base_url}}/v1/students/{{student_id}}/profile"
+          }
+        },
+        {
+          "name": "POST /v1/research/exports",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"student_ids\": [\"{{student_id}}\"],\n  \"dataset_version\": \"v1.0\"\n}"
+            },
+            "url": "{{base_url}}/v1/research/exports"
+          }
+        }
+      ]
+    }
+  ]
+}
