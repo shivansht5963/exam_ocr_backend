@@ -25,10 +25,11 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt
-          pip install httpx pydantic pypdf opencv-python-headless numpy Pillow kaggle pytest anyio
+          pip install httpx pydantic pypdf pypdfium2 opencv-python-headless==4.12.0.88 numpy==2.2.6 Pillow kaggle pytest anyio
 
-      - name: Run full offline unit & integration test suite
+      - name: Run full offline unit & integration test suite (standalone without ML_LITE_PATH)
         env:
+          ML_LITE_PATH: ""
           CLOUD_AI_ENABLED: "false"
           ENABLE_QUESTION_BANKS: "true"
           ENABLE_HANDWRITING_PROFILES: "true"

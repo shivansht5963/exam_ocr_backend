@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from enum import Enum
@@ -416,6 +417,8 @@ class PageAlignmentItem(BaseModel):
     aligned: bool
     homography: list[list[float]] | None = None
     quality_warnings: list[str] = Field(default_factory=list)
+    is_continuation_page: bool = False
+    continuation_boxes: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class SuggestedSpanItem(BaseModel):
@@ -487,3 +490,46 @@ class JobFailRequest(BaseModel):
     error_code: str
     error_message: str
     retryable: bool = True
+
+
+def compute_paper_identity_code(paper_version: str) -> int:
+    """Deterministic non-zero 6-bit paper identifier (1..63) from paper_version."""
+    digest = hashlib.sha256(str(paper_version).strip().encode("utf-8")).digest()
+    return (int.from_bytes(digest[:4], "big") % 63) + 1
+
+
+def encode_page_identity_bits(paper_version: str, page_number: int) -> list[int]:
+    """Encode a 16-bit page-identity marker [magic=10, paper_code(6b), page(6b), checksum(2b)]."""
+    paper_code = compute_paper_identity_code(paper_version)
+    page_code = max(1, min(63, int(page_number)))
+    payload_val = (paper_code << 6) | page_code
+    chunks = [2] + [((payload_val >> shift) & 0b11) for shift in (10, 8, 6, 4, 2, 0)]
+    chk = 0
+    for idx, ch in enumerate(chunks):
+        chk ^= (ch + idx + 1) & 0b11
+    word = (0b10 << 14) | (payload_val << 2) | (chk & 0b11)
+    return [(word >> shift) & 1 for shift in range(15, -1, -1)]
+
+
+def decode_page_identity_bits(bits: Sequence[int]) -> tuple[int, int] | None:
+    """Decode a 16-bit page-identity marker into (paper_code, page_number) or None."""
+    if len(bits) != 16:
+        return None
+    word = 0
+    for b in bits:
+        word = (word << 1) | (1 if b else 0)
+    if ((word >> 14) & 0b11) != 0b10:
+        return None
+    payload_val = (word >> 2) & 0xFFF
+    chk_got = word & 0b11
+    chunks = [2] + [((payload_val >> shift) & 0b11) for shift in (10, 8, 6, 4, 2, 0)]
+    chk_exp = 0
+    for idx, ch in enumerate(chunks):
+        chk_exp ^= (ch + idx + 1) & 0b11
+    if chk_got != (chk_exp & 0b11):
+        return None
+    paper_code = (payload_val >> 6) & 0x3F
+    page_number = payload_val & 0x3F
+    if paper_code == 0 or page_number == 0:
+        return None
+    return paper_code, page_number

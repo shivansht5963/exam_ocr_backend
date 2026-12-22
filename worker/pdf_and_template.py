@@ -25,6 +25,9 @@ from shared.schemas import (
     SpanSource,
     SuggestedAnswerItem,
     SuggestedSpanItem,
+    compute_paper_identity_code,
+    decode_page_identity_bits,
+    encode_page_identity_bits,
 )
 
 DEFAULT_MAX_PDF_BYTES = 25 * 1024 * 1024
@@ -349,8 +352,10 @@ def generate_synthetic_fiducial_sheet(
     marker_size_px: int = 34,
     boxes: Sequence[dict[str, Any]] | None = None,
     perspective_shift: tuple[float, float] = (0.0, 0.0),
+    paper_version: str | None = None,
+    page_number: int | None = None,
 ) -> np.ndarray:
-    """Create a synthetic white sheet with 4 black square corner fiducials (and optional boxes)."""
+    """Create a synthetic white sheet with 4 black square corner fiducials (and optional boxes/marker)."""
     img = np.full((height, width, 3), 255, dtype=np.uint8)
     half = marker_size_px // 2
 
@@ -362,6 +367,44 @@ def generate_synthetic_fiducial_sheet(
         x2 = min(width - 1, cx + half)
         y2 = min(height - 1, cy + half)
         cv2.rectangle(img, (x1, y1), (x2, y2), (10, 10, 10), thickness=-1)
+
+    if paper_version is not None and page_number is not None:
+        cv2.rectangle(
+            img,
+            (int(round(0.452 * width)), int(round(0.012 * height))),
+            (int(round(0.548 * width)), int(round(0.054 * height))),
+            (255, 255, 255),
+            thickness=-1,
+        )
+        cv2.rectangle(
+            img,
+            (int(round(0.458 * width)), int(round(0.017 * height))),
+            (int(round(0.542 * width)), int(round(0.0205 * height))),
+            (10, 10, 10),
+            thickness=-1,
+        )
+        cv2.rectangle(
+            img,
+            (int(round(0.458 * width)), int(round(0.0465 * height))),
+            (int(round(0.542 * width)), int(round(0.050 * height))),
+            (10, 10, 10),
+            thickness=-1,
+        )
+        bits = encode_page_identity_bits(paper_version, int(page_number))
+        for row in range(2):
+            y1_n = 0.024 + row * 0.010
+            y2_n = y1_n + 0.010
+            for col in range(8):
+                if bits[row * 8 + col]:
+                    x1_n = 0.458 + col * 0.0105
+                    x2_n = x1_n + 0.0105
+                    cv2.rectangle(
+                        img,
+                        (int(round(x1_n * width)), int(round(y1_n * height))),
+                        (int(round(x2_n * width)), int(round(y2_n * height))),
+                        (10, 10, 10),
+                        thickness=-1,
+                    )
 
     if boxes:
         for box in boxes:
@@ -417,12 +460,57 @@ def _extract_canonical_fiducials(template_layout: dict[str, Any]) -> np.ndarray:
     return np.array(DEFAULT_CANONICAL_FIDUCIALS, dtype=np.float32)
 
 
-def _extract_template_boxes(template_layout: dict[str, Any], page_number: int | None = None) -> list[dict[str, Any]]:
-    boxes = template_layout.get("boxes") or template_layout.get("questions") or []
+def _is_continuation_template_page(template_layout: dict[str, Any], page_number: int) -> bool:
+    for p_entry in template_layout.get("pages") or []:
+        if p_entry.get("page_number") is not None and int(p_entry["page_number"]) == int(page_number):
+            if bool(p_entry.get("is_continuation_page")):
+                return True
+    for cb in template_layout.get("continuation_boxes") or []:
+        if cb.get("page_number") is not None and int(cb["page_number"]) == int(page_number):
+            return True
+    return False
+
+
+def _extract_continuation_boxes(
+    template_layout: dict[str, Any], page_number: int | None = None
+) -> list[dict[str, Any]]:
+    raw = template_layout.get("continuation_boxes") or []
     result: list[dict[str, Any]] = []
-    for idx, entry in enumerate(boxes):
+    for entry in raw:
         if page_number is not None and entry.get("page_number") is not None:
             if int(entry["page_number"]) != int(page_number):
+                continue
+        nb = entry.get("norm_bbox") or entry.get("bbox")
+        if not nb:
+            continue
+        result.append(
+            {
+                "label": str(entry.get("label") or "CONTINUATION"),
+                "page_number": int(entry.get("page_number") or (page_number or 1)),
+                "norm_bbox": {
+                    "x": float(nb["x"]),
+                    "y": float(nb["y"]),
+                    "w": float(nb["w"]),
+                    "h": float(nb["h"]),
+                },
+            }
+        )
+    return result
+
+
+def _extract_template_boxes(template_layout: dict[str, Any], page_number: int | None = None) -> list[dict[str, Any]]:
+    if page_number is not None and _is_continuation_template_page(template_layout, int(page_number)):
+        return []
+    boxes = template_layout.get("boxes") or template_layout.get("questions") or []
+    is_multi_page = bool(template_layout.get("multi_page")) or int(template_layout.get("page_count") or 1) > 1
+    result: list[dict[str, Any]] = []
+    for idx, entry in enumerate(boxes):
+        entry_page = entry.get("page_number")
+        if page_number is not None:
+            if entry_page is not None:
+                if int(entry_page) != int(page_number):
+                    continue
+            elif is_multi_page or int(page_number) != 1:
                 continue
         nb = entry.get("norm_bbox") or entry.get("bbox") or entry
         label = str(entry.get("question_label") or entry.get("label") or f"Q{idx + 1}")
@@ -441,6 +529,92 @@ def _extract_template_boxes(template_layout: dict[str, Any], page_number: int | 
     return result
 
 
+def _sample_canonical_rect_mean(
+    gray: np.ndarray,
+    inv_mat: np.ndarray,
+    x1_n: float,
+    y1_n: float,
+    x2_n: float,
+    y2_n: float,
+) -> float:
+    h, w = gray.shape[:2]
+    xs = np.linspace(x1_n, x2_n, 3, dtype=np.float32)
+    ys = np.linspace(y1_n, y2_n, 3, dtype=np.float32)
+    pts = np.array([[[float(x), float(y)] for y in ys for x in xs]], dtype=np.float32)
+    mapped = cv2.perspectiveTransform(pts, inv_mat)[0]
+    vals: list[float] = []
+    for mx, my in mapped:
+        px = min(w - 1, max(0, int(round(float(mx) * w))))
+        py = min(h - 1, max(0, int(round(float(my) * h))))
+        vals.append(float(gray[py, px]))
+    return float(np.mean(vals)) if vals else 255.0
+
+
+def _decode_page_identity_strip(gray: np.ndarray, inv_mat: np.ndarray) -> tuple[bool, tuple[int, int] | None]:
+    """Decode centered 16-bit paper/page marker if present on printed template page."""
+    white_top = _sample_canonical_rect_mean(gray, inv_mat, 0.464, 0.013, 0.536, 0.0152)
+    top_sync = _sample_canonical_rect_mean(gray, inv_mat, 0.464, 0.0178, 0.536, 0.0196)
+    bottom_sync = _sample_canonical_rect_mean(gray, inv_mat, 0.464, 0.0474, 0.536, 0.0492)
+    if white_top < 165.0 or (white_top - max(top_sync, bottom_sync)) < 45.0:
+        return False, None
+
+    thresh = 0.5 * (white_top + 0.5 * (top_sync + bottom_sync))
+    bits: list[int] = []
+    cell_w = 0.0105
+    cell_h = 0.010
+    mx = cell_w * 0.28
+    my = cell_h * 0.28
+    for row in range(2):
+        y1_c = 0.024 + row * cell_h + my
+        y2_c = 0.024 + (row + 1) * cell_h - my
+        for col in range(8):
+            x1_c = 0.458 + col * cell_w + mx
+            x2_c = 0.458 + (col + 1) * cell_w - mx
+            val = _sample_canonical_rect_mean(gray, inv_mat, x1_c, y1_c, x2_c, y2_c)
+            bits.append(1 if val < thresh else 0)
+    return True, decode_page_identity_bits(bits)
+
+
+_TAG_IDENTITY_RE = re.compile(r"TAG:([A-Za-z0-9._\-]+)\|P(\d+)", re.IGNORECASE)
+_TEXT_PV_RE = re.compile(r"Paper\s+Version:\s*([A-Za-z0-9._\-]+)", re.IGNORECASE)
+_TEXT_PN_RE = re.compile(r"\bPage\s+(\d+)\b", re.IGNORECASE)
+
+
+def _parse_header_identity_text(text: str | None) -> tuple[str | None, int | None]:
+    raw = str(text or "").strip()
+    if not raw:
+        return None, None
+    m = _TAG_IDENTITY_RE.search(raw)
+    if m:
+        return m.group(1), int(m.group(2))
+    pv_m = _TEXT_PV_RE.search(raw)
+    pn_m = _TEXT_PN_RE.search(raw)
+    return (pv_m.group(1) if pv_m else None), (int(pn_m.group(1)) if pn_m else None)
+
+
+def _transform_norm_bbox(nb: dict[str, Any], inv_mat: np.ndarray) -> NormBBox:
+    corners_tpl = np.array(
+        [
+            [
+                [nb["x"], nb["y"]],
+                [nb["x"] + nb["w"], nb["y"]],
+                [nb["x"] + nb["w"], nb["y"] + nb["h"]],
+                [nb["x"], nb["y"] + nb["h"]],
+            ]
+        ],
+        dtype=np.float32,
+    )
+    corners_photo = cv2.perspectiveTransform(corners_tpl, inv_mat)[0]
+    xs = corners_photo[:, 0]
+    ys = corners_photo[:, 1]
+    return _clamp_norm_bbox(
+        float(np.min(xs)),
+        float(np.min(ys)),
+        float(np.max(xs)),
+        float(np.max(ys)),
+    )
+
+
 @dataclass
 class TemplateAlignmentResult:
     aligned: bool
@@ -449,6 +623,8 @@ class TemplateAlignmentResult:
     detected_fiducials_norm: list[list[float]] | None
     quality_warnings: list[str]
     mapped_boxes: list[dict[str, Any]]
+    is_continuation_page: bool = False
+    continuation_boxes: list[dict[str, Any]] = field(default_factory=list)
 
 
 def align_printed_template(
@@ -456,10 +632,34 @@ def align_printed_template(
     template_layout: dict[str, Any],
     *,
     page_number: int | None = None,
+    expected_paper_version: str | None = None,
+    page_header_text: str | None = None,
 ) -> TemplateAlignmentResult:
-    """Detect 4 corner fiducials, compute homography + inverse, and map boxes to raw photo NormBBox."""
+    """Detect 4 corner fiducials, verify paper/page identity, compute homography, and map page boxes."""
     bgr = _load_bgr_image(image_or_path)
     h, w = bgr.shape[:2]
+
+    page_count_raw = template_layout.get("page_count")
+    if page_number is not None and page_count_raw is not None:
+        max_pages_in_tpl = int(page_count_raw)
+        if int(page_number) < 1 or int(page_number) > max_pages_in_tpl:
+            return TemplateAlignmentResult(
+                aligned=False,
+                homography=None,
+                inverse_homography=None,
+                detected_fiducials_norm=None,
+                quality_warnings=[
+                    f"page_number_out_of_template_range:got_{int(page_number)}_max_{max_pages_in_tpl}"
+                ],
+                mapped_boxes=[],
+                is_continuation_page=False,
+                continuation_boxes=[],
+            )
+
+    is_cont_page = page_number is not None and _is_continuation_template_page(
+        template_layout, int(page_number)
+    )
+    raw_cont_boxes = _extract_continuation_boxes(template_layout, page_number=page_number)
     template_boxes = _extract_template_boxes(template_layout, page_number=page_number)
 
     pts_px, warnings = detect_corner_fiducials(bgr)
@@ -474,6 +674,15 @@ def align_printed_template(
             }
             for box in template_boxes
         ]
+        fallback_cont = [
+            {
+                "label": cb["label"],
+                "page_number": cb["page_number"],
+                "norm_bbox": NormBBox.model_validate(cb["norm_bbox"]).model_dump(mode="json"),
+                "is_confirmed": False,
+            }
+            for cb in raw_cont_boxes
+        ]
         return TemplateAlignmentResult(
             aligned=False,
             homography=None,
@@ -481,62 +690,82 @@ def align_printed_template(
             detected_fiducials_norm=None,
             quality_warnings=warnings,
             mapped_boxes=fallback_boxes,
+            is_continuation_page=is_cont_page,
+            continuation_boxes=fallback_cont,
         )
 
     photo_norm = np.column_stack([pts_px[:, 0] / float(w), pts_px[:, 1] / float(h)]).astype(np.float32)
     canonical_norm = _extract_canonical_fiducials(template_layout)
 
-    # Homography mapping raw photo normalized coords -> canonical template normalized coords
     homography_mat, _ = cv2.findHomography(photo_norm, canonical_norm, method=0)
     if homography_mat is None:
         homography_mat = cv2.getPerspectiveTransform(photo_norm, canonical_norm)
 
-    # Inverse transform mapping canonical template normalized coords -> raw photo normalized coords
     try:
         inv_mat = np.linalg.inv(homography_mat)
     except np.linalg.LinAlgError:
         inv_mat = cv2.getPerspectiveTransform(canonical_norm, photo_norm)
 
+    identity_warnings: list[str] = []
+    exp_pv = expected_paper_version or template_layout.get("paper_version")
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    strip_present, decoded_strip = _decode_page_identity_strip(gray, inv_mat)
+    if strip_present:
+        if decoded_strip is None:
+            identity_warnings.append("unreadable_page_identity_strip")
+        else:
+            dec_paper_code, dec_page_num = decoded_strip
+            if exp_pv and dec_paper_code != compute_paper_identity_code(str(exp_pv)):
+                identity_warnings.append("paper_version_mismatch")
+            if page_number is not None and dec_page_num != int(page_number):
+                identity_warnings.append(
+                    f"page_number_mismatch:expected_{int(page_number)}_got_{dec_page_num}"
+                )
+
+    hdr_pv, hdr_pn = _parse_header_identity_text(page_header_text)
+    if hdr_pv and exp_pv and hdr_pv.strip().upper() != str(exp_pv).strip().upper():
+        if "paper_version_mismatch" not in identity_warnings:
+            identity_warnings.append("paper_version_mismatch")
+    if hdr_pn is not None and page_number is not None and hdr_pn != int(page_number):
+        msg = f"page_number_mismatch:expected_{int(page_number)}_got_{hdr_pn}"
+        if not any(w.startswith("page_number_mismatch") for w in identity_warnings):
+            identity_warnings.append(msg)
+
+    identity_ok = len(identity_warnings) == 0
+
     mapped_boxes: list[dict[str, Any]] = []
     for box in template_boxes:
-        nb = box["norm_bbox"]
-        corners_tpl = np.array(
-            [
-                [
-                    [nb["x"], nb["y"]],
-                    [nb["x"] + nb["w"], nb["y"]],
-                    [nb["x"] + nb["w"], nb["y"] + nb["h"]],
-                    [nb["x"], nb["y"] + nb["h"]],
-                ]
-            ],
-            dtype=np.float32,
-        )
-        corners_photo = cv2.perspectiveTransform(corners_tpl, inv_mat)[0]
-        xs = corners_photo[:, 0]
-        ys = corners_photo[:, 1]
-        mapped_norm = _clamp_norm_bbox(
-            float(np.min(xs)),
-            float(np.min(ys)),
-            float(np.max(xs)),
-            float(np.max(ys)),
-        )
+        mapped_norm = _transform_norm_bbox(box["norm_bbox"], inv_mat)
         mapped_boxes.append(
             {
                 "question_label": box["question_label"],
                 "span_order": box["span_order"],
                 "norm_bbox": mapped_norm,
                 "source": SpanSource.TEMPLATE_BOX,
-                "is_confirmed": True,
+                "is_confirmed": bool(identity_ok),
+            }
+        )
+
+    mapped_cont_boxes: list[dict[str, Any]] = []
+    for cb in raw_cont_boxes:
+        mapped_cont_boxes.append(
+            {
+                "label": cb["label"],
+                "page_number": cb["page_number"],
+                "norm_bbox": _transform_norm_bbox(cb["norm_bbox"], inv_mat).model_dump(mode="json"),
+                "is_confirmed": bool(identity_ok),
             }
         )
 
     return TemplateAlignmentResult(
-        aligned=True,
+        aligned=identity_ok,
         homography=[[float(v) for v in row] for row in homography_mat.tolist()],
         inverse_homography=[[float(v) for v in row] for row in inv_mat.tolist()],
         detected_fiducials_norm=[[float(v) for v in row] for row in photo_norm.tolist()],
-        quality_warnings=[],
+        quality_warnings=identity_warnings,
         mapped_boxes=mapped_boxes,
+        is_continuation_page=is_cont_page,
+        continuation_boxes=mapped_cont_boxes,
     )
 
 

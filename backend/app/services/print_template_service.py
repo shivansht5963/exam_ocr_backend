@@ -23,6 +23,8 @@ from shared.schemas import (
     MediaLifecycleState,
     MediaPurpose,
     NormBBox,
+    compute_paper_identity_code,
+    encode_page_identity_bits,
     format_mark,
 )
 
@@ -78,6 +80,53 @@ def compute_paper_version(exam_id: UUID, paper_revision: int) -> str:
     return f"PV-{short_id}-R{paper_revision}"
 
 
+def _draw_page_identity_marker(
+    c: canvas.Canvas,
+    page_w: float,
+    page_h: float,
+    *,
+    paper_version: str,
+    page_number: int,
+) -> None:
+    """Draw a compact machine-readable 16-bit paper+page marker in top-center quiet zone."""
+    c.saveState()
+    # White quiet zone background centered in x=[0.452, 0.548], y=[0.012, 0.054]
+    qx = 0.452 * page_w
+    qw = (0.548 - 0.452) * page_w
+    qy_bottom = (1.0 - 0.054) * page_h
+    qh = (0.054 - 0.012) * page_h
+    c.setFillColor(colors.white)
+    c.rect(qx, qy_bottom, qw, qh, stroke=0, fill=1)
+
+    # Top and bottom sync bars
+    bx = 0.458 * page_w
+    bw = (0.542 - 0.458) * page_w
+    c.setFillColor(colors.black)
+    c.rect(bx, (1.0 - 0.0205) * page_h, bw, (0.0205 - 0.017) * page_h, stroke=0, fill=1)
+    c.rect(bx, (1.0 - 0.050) * page_h, bw, (0.050 - 0.0465) * page_h, stroke=0, fill=1)
+
+    # 2x8 bit cells
+    bits = encode_page_identity_bits(paper_version, page_number)
+    cell_w = 0.0105 * page_w
+    cell_h = 0.010 * page_h
+    for row in range(2):
+        y_top_n = 0.024 + row * 0.010
+        y_bottom_pt = (1.0 - (y_top_n + 0.010)) * page_h
+        for col in range(8):
+            bit = bits[row * 8 + col]
+            if bit:
+                c.setFillColor(colors.black)
+                c.rect(
+                    (0.458 + col * 0.0105) * page_w,
+                    y_bottom_pt,
+                    cell_w,
+                    cell_h,
+                    stroke=0,
+                    fill=1,
+                )
+    c.restoreState()
+
+
 def _draw_corner_fiducials(c: canvas.Canvas, page_w: float, page_h: float) -> None:
     """Draw 4 black square registration fiducials at canonical normalized coordinates."""
     half = FIDUCIAL_SIZE_PT / 2.0
@@ -105,6 +154,13 @@ def _draw_student_page_header(
 ) -> float:
     """Draw 4 corner fiducials and opaque non-PII page header; return starting y_pt below header."""
     _draw_corner_fiducials(c, page_w, page_h)
+    _draw_page_identity_marker(
+        c,
+        page_w,
+        page_h,
+        paper_version=paper_version,
+        page_number=page_number,
+    )
 
     left_x = 0.095 * page_w
     right_x = 0.905 * page_w
@@ -352,6 +408,8 @@ def render_student_paper_pdf(
         "template_version": TEMPLATE_VERSION,
         "paper_version": paper_version,
         "paper_revision": paper_revision,
+        "paper_identity_code": compute_paper_identity_code(paper_version),
+        "multi_page": page_number > 1,
         "page_size": "A4",
         "page_width_pt": round(float(page_w), 2),
         "page_height_pt": round(float(page_h), 2),

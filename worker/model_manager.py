@@ -391,16 +391,36 @@ class ModelManager:
         prompt: str,
         *,
         max_new_tokens: int | None = None,
+        validator: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        """Run base model with adapter disabled in text-only JSON mode."""
-        with self._lock:
-            with adapter_disabled(self._model):
-                raw_text = self._generate(
-                    image=None,
-                    prompt=prompt,
-                    max_new_tokens=max_new_tokens,
-                )
-        return _extract_json_object(raw_text)
+        """Run base model with adapter disabled in text-only JSON mode, retrying malformed output once."""
+        last_error: Exception | None = None
+        current_prompt = prompt
+        for attempt in range(2):
+            with self._lock:
+                with adapter_disabled(self._model):
+                    raw_text = self._generate(
+                        image=None,
+                        prompt=current_prompt,
+                        max_new_tokens=max_new_tokens,
+                    )
+            try:
+                parsed = _extract_json_object(raw_text)
+                if validator is not None:
+                    return validator(parsed)
+                return parsed
+            except Exception as exc:
+                last_error = exc
+                if attempt == 0:
+                    current_prompt = (
+                        f"{prompt}\n\n"
+                        f"Your previous output could not be parsed/validated ({type(exc).__name__}: {exc}). "
+                        "Reply ONLY with a single raw JSON object strictly conforming to the required schema, "
+                        "with zero markdown fences or commentary."
+                    )
+                    continue
+                raise ValueError(f"Malformed model JSON output after retry: {last_error}") from last_error
+        raise ValueError(f"Malformed model JSON output: {last_error}")
 
 
 __all__ = [

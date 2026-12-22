@@ -41,9 +41,11 @@ services:
       - key: GROQ_MODEL
         value: openai/gpt-oss-20b
       - key: ENABLE_QUESTION_BANKS
-        value: "true"
+        value: "false"
       - key: ENABLE_HANDWRITING_PROFILES
-        value: "true"
+        value: "false"
+      - key: CORS_ALLOW_ORIGINS
+        value: ""
       - key: SEED_ADMIN_PASSWORD
         sync: false
       - key: SEED_TEACHER_PASSWORD

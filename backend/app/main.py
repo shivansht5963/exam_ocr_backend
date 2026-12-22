@@ -47,6 +47,24 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     if settings_override is not None:
         app.dependency_overrides[get_settings] = lambda: settings_override
 
+    from fastapi.middleware.cors import CORSMiddleware
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=resolved.cors_allow_origins_list,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["*"],
+        expose_headers=[
+            "ETag",
+            "X-Request-Id",
+            "X-Sheet-Code",
+            "X-Capture-Sheet-Id",
+            "X-Template-Version",
+            "Retry-After",
+        ],
+    )
+
     @app.middleware("http")
     async def request_id_middleware(request: Request, call_next) -> Response:
         req_id = request.headers.get("X-Request-Id") or str(uuid4())

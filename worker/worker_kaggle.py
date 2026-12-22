@@ -14,6 +14,7 @@ import argparse
 import hashlib
 import logging
 import os
+import re
 import shutil
 import signal
 import tempfile
@@ -21,16 +22,19 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Sequence
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 from PIL import Image
 
 from shared.grading_validator import assert_no_forbidden_grading_fields
 from shared.schemas import (
+    BankAnalyzeResultPayload,
+    GradingSuggestionContract,
     JobClaimPayload,
     JobFailRequest,
     JobResultSubmitRequest,
+    KeyDraftResultPayload,
     OcrResultPayload,
     TaskKind,
     WorkerClaimRequest,
@@ -50,6 +54,60 @@ from worker.ml_bridge import PREPROCESSING_VERSION, PROMPT_VERSION
 from worker.model_manager import ModelManager
 
 logger = logging.getLogger("worker.kaggle")
+
+_SENSITIVE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(Bearer\s+)[A-Za-z0-9._\-]+", re.IGNORECASE), r"\1[REDACTED]"),
+    (re.compile(r"(https?://[^\s\"'<>?]+)\?[^\s\"'<>]+"), r"\1?[REDACTED]"),
+    (
+        re.compile(
+            r"([?&](?:sig|token|x-amz-[a-z0-9\-]+|awsaccesskeyid|signature|expires)=)[^&\s\"'<>]+",
+            re.IGNORECASE,
+        ),
+        r"\1[REDACTED]",
+    ),
+    (re.compile(r"\bgsk_[A-Za-z0-9_\-]{8,}\b"), "gsk_[REDACTED]"),
+)
+
+
+def redact_worker_text(text: str, extra_secrets: Sequence[str] = ()) -> str:
+    """Strip signed URL query parameters, bearer tokens, and API secrets from worker logs/errors."""
+    cleaned = str(text or "")
+    for pat, repl in _SENSITIVE_PATTERNS:
+        cleaned = pat.sub(repl, cleaned)
+    for secret in extra_secrets:
+        if secret and len(secret) >= 6 and secret in cleaned:
+            cleaned = cleaned.replace(secret, "[REDACTED]")
+    return cleaned
+
+
+class _WorkerSecretRedactingFilter(logging.Filter):
+    def __init__(self, extra_secrets: Sequence[str] = ()) -> None:
+        super().__init__()
+        self._extra_secrets = [s for s in extra_secrets if s and len(s) >= 6]
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            rendered = record.getMessage()
+            redacted = redact_worker_text(rendered, self._extra_secrets)
+            if redacted != rendered:
+                record.msg = redacted
+                record.args = ()
+            if record.exc_info and record.exc_info[1] is not None:
+                err_msg = str(record.exc_info[1])
+                if redact_worker_text(err_msg, self._extra_secrets) != err_msg:
+                    record.exc_info = None
+        except Exception:
+            pass
+        return True
+
+
+def _configure_worker_logging(extra_secrets: Sequence[str] = ()) -> None:
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
+    redacting_filter = _WorkerSecretRedactingFilter(extra_secrets)
+    for target_logger in (logger, logging.getLogger("worker")):
+        if not any(isinstance(f, _WorkerSecretRedactingFilter) for f in target_logger.filters):
+            target_logger.addFilter(redacting_filter)
 
 DEFAULT_IDLE_BACKOFF_SECONDS: tuple[float, ...] = (2.0, 5.0, 15.0, 30.0)
 DEFAULT_HEARTBEAT_INTERVAL_SECONDS: float = 30.0
@@ -108,25 +166,34 @@ class KaggleWorkerRunner:
         self,
         *,
         backend_url: str,
-        worker_id: str,
+        worker_id: str | None = None,
         worker_token: str,
         skills: Sequence[TaskKind] | None = None,
         use_gpu: bool = False,
         model_manager: ModelManager | None = None,
         fake_vlm: FakeVlmEngine | None = None,
+        allow_fake_engine: bool = False,
         heartbeat_interval_seconds: float = DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
         idle_backoff_seconds: Sequence[float] = DEFAULT_IDLE_BACKOFF_SECONDS,
         http_client: httpx.Client | None = None,
     ) -> None:
+        if fake_vlm is not None and not allow_fake_engine:
+            raise ValueError("FakeVlmEngine requires explicit allow_fake_engine=True opt-in.")
         self.backend_url = backend_url.rstrip("/")
-        self.worker_id = worker_id
+        self.worker_id = worker_id or f"worker-{uuid4().hex[:8]}"
         self.worker_token = worker_token
-        self.skills = list(skills) if skills is not None else list(ALL_WORKER_SKILLS)
-        self.use_gpu = use_gpu
-        self.model_manager = model_manager or (ModelManager() if use_gpu else None)
-        self.fake_vlm = fake_vlm or FakeVlmEngine()
+        self.use_gpu = bool(use_gpu)
+        self.allow_fake_engine = bool(allow_fake_engine)
+        self.skills = (
+            list(skills)
+            if skills is not None
+            else (list(ALL_WORKER_SKILLS) if self.use_gpu else list(CPU_ONLY_SKILLS))
+        )
+        self.model_manager = model_manager or (ModelManager() if self.use_gpu else None)
+        self.fake_vlm = fake_vlm if fake_vlm is not None else (FakeVlmEngine() if self.allow_fake_engine else None)
         self.heartbeat_interval_seconds = float(heartbeat_interval_seconds)
         self.idle_backoff_seconds = tuple(float(s) for s in idle_backoff_seconds) or (2.0,)
+        _configure_worker_logging((self.worker_token,))
 
         self._owns_client = http_client is None
         self._client = http_client or httpx.Client(timeout=60.0, follow_redirects=True)
@@ -153,20 +220,52 @@ class KaggleWorkerRunner:
 
     def download_signed(self, url: str, dest: Path) -> Path:
         target = self._resolve_signed_url(url)
-        resp = self._client.get(target)
-        resp.raise_for_status()
+        try:
+            resp = self._client.get(target)
+            resp.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            raise WorkerTaskError(
+                "STORAGE_DOWNLOAD_FAILED",
+                redact_worker_text(
+                    f"Signed download failed with HTTP {exc.response.status_code}",
+                    (self.worker_token,),
+                ),
+                retryable=exc.response.status_code >= 500,
+            ) from None
+        except httpx.HTTPError as exc:
+            raise WorkerTaskError(
+                "STORAGE_DOWNLOAD_FAILED",
+                redact_worker_text(f"Signed download transport error: {type(exc).__name__}", (self.worker_token,)),
+                retryable=True,
+            ) from None
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(resp.content)
         return dest
 
     def upload_signed(self, url: str, src: Path, content_type: str) -> None:
         target = self._resolve_signed_url(url)
-        resp = self._client.put(
-            target,
-            content=src.read_bytes(),
-            headers={"Content-Type": content_type},
-        )
-        resp.raise_for_status()
+        try:
+            resp = self._client.put(
+                target,
+                content=src.read_bytes(),
+                headers={"Content-Type": content_type},
+            )
+            resp.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            raise WorkerTaskError(
+                "STORAGE_UPLOAD_FAILED",
+                redact_worker_text(
+                    f"Signed upload failed with HTTP {exc.response.status_code}",
+                    (self.worker_token,),
+                ),
+                retryable=exc.response.status_code >= 500,
+            ) from None
+        except httpx.HTTPError as exc:
+            raise WorkerTaskError(
+                "STORAGE_UPLOAD_FAILED",
+                redact_worker_text(f"Signed upload transport error: {type(exc).__name__}", (self.worker_token,)),
+                retryable=True,
+            ) from None
 
     def claim_job(self) -> JobClaimPayload | None:
         req = WorkerClaimRequest(
@@ -231,11 +330,12 @@ class KaggleWorkerRunner:
         error_message: str,
         retryable: bool,
     ) -> dict[str, Any]:
+        safe_message = redact_worker_text(error_message, (self.worker_token,))[:1000]
         req = JobFailRequest(
             worker_id=self.worker_id,
             lease_token=lease_token,
             error_code=error_code,
-            error_message=error_message[:1000],
+            error_message=safe_message,
             retryable=retryable,
         )
         resp = self._client.post(
@@ -296,7 +396,9 @@ class KaggleWorkerRunner:
             def _page_ocr(img_path: Path, page: dict[str, Any]) -> str:
                 if self.use_gpu and self.model_manager is not None:
                     return self.model_manager.transcribe_handwriting(img_path).raw_text
-                return self.fake_vlm.ocr_handwriting(img_path, page)
+                if self.allow_fake_engine and self.fake_vlm is not None:
+                    return self.fake_vlm.ocr_handwriting(img_path, page)
+                return ""
 
             return handle_map_submission_pages(
                 job,
@@ -325,13 +427,22 @@ class KaggleWorkerRunner:
                 TaskKind.GENERATE_WRITING_PROFILE,
             ):
                 prompt = json_prompt_for_task(kind, job.payload)
-                return self.model_manager.run_text_json(prompt)
+                validator = _json_validator_for_task(kind)
+                try:
+                    return self.model_manager.run_text_json(prompt, validator=validator)
+                except ValueError as exc:
+                    raise WorkerTaskError(
+                        "MALFORMED_MODEL_OUTPUT",
+                        redact_worker_text(str(exc), (self.worker_token,)),
+                        retryable=False,
+                    ) from None
 
-        # CPU / FakeVLM fallback path
+        # CPU / explicit test fake fallback path
         local_worker = CpuLocalWorker(
             download_fn=self.download_signed,
             upload_fn=self.upload_signed,
             fake_vlm=self.fake_vlm,
+            allow_fake_engine=self.allow_fake_engine,
         )
         return local_worker.execute_job(job)
 
@@ -466,13 +577,14 @@ class KaggleWorkerRunner:
             except Exception:
                 logger.exception("Failed reporting failure for job_id=%s", job.job_id)
         except Exception as exc:
-            logger.exception("Unexpected error executing job_id=%s", job.job_id)
+            safe_err = redact_worker_text(str(exc) or type(exc).__name__, (self.worker_token,))
+            logger.error("Unexpected error executing job_id=%s: %s", job.job_id, safe_err)
             try:
                 self.submit_failure(
                     job.job_id,
                     job.lease_token,
                     error_code=type(exc).__name__.upper(),
-                    error_message=str(exc) or type(exc).__name__,
+                    error_message=safe_err,
                     retryable=True,
                 )
             except Exception:
@@ -508,15 +620,51 @@ class KaggleWorkerRunner:
             self._stop_event.wait(delay)
 
 
+_TASK_JSON_SCHEMAS: dict[TaskKind, str] = {
+    TaskKind.ANALYZE_QUESTION_BANK: (
+        '{"bank_id":"<uuid>","summary":{"question_count":1},"questions":[{"label":"Q1","prompt_text":"...","question_type":"SHORT_ANSWER","max_marks":"2.00","mark_step":"0.50"}],"duplicate_warnings":[]}'
+    ),
+    TaskKind.GENERATE_ANSWER_KEY: (
+        '{"question_id":"<uuid>","question_version_id":"<uuid>","reference_text":"...","criteria":[{"id":"c1","description":"...","max_marks":"2.00","alternatives":[]}],"warnings":[]}'
+    ),
+    TaskKind.GRADE_ANSWER: (
+        '{"answer_id":"<uuid>","text_revision":1,"key_version":1,"criteria":[{"id":"c1","marks":"1.00","evidence":"verbatim quote from transcript"}],"warnings":[],"ai_confidence":0.9,"reasoning":"..."}'
+    ),
+    TaskKind.GENERATE_WRITING_PROFILE: (
+        '{"student_id":"<uuid>","writing_style_summary":"...","common_confusions":[],"warnings":[]}'
+    ),
+}
+
+
+def _json_validator_for_task(kind: TaskKind):
+    def _validate(parsed: dict[str, Any]) -> dict[str, Any]:
+        if kind == TaskKind.ANALYZE_QUESTION_BANK:
+            return BankAnalyzeResultPayload.model_validate(parsed).model_dump(mode="json")
+        if kind == TaskKind.GENERATE_ANSWER_KEY:
+            return KeyDraftResultPayload.model_validate(parsed).model_dump(mode="json")
+        if kind == TaskKind.GRADE_ANSWER:
+            return GradingSuggestionContract.model_validate(parsed).model_dump(mode="json")
+        if kind == TaskKind.GENERATE_WRITING_PROFILE:
+            if not str(parsed.get("writing_style_summary", "")).strip():
+                raise ValueError("Missing writing_style_summary")
+            return parsed
+        return parsed
+
+    return _validate
+
+
 def json_prompt_for_task(kind: TaskKind, payload: dict[str, Any]) -> str:
-    """Build strict anonymized JSON prompt for base-model fallback tasks."""
+    """Build strict anonymized JSON prompt with explicit schema contract for base-model fallback tasks."""
     import json
 
     assert_no_forbidden_grading_fields(payload)
     serialized = json.dumps(payload, ensure_ascii=False)
+    schema_hint = _TASK_JSON_SCHEMAS.get(kind, "{}")
     return (
         f"You are executing offline exam task {kind.value}. "
-        f"Respond ONLY with valid JSON matching the requested schema. Input payload:\n{serialized}"
+        f"Respond ONLY with valid JSON (no markdown fences, no commentary) matching this exact JSON schema:\n"
+        f"{schema_hint}\n"
+        f"Input payload:\n{serialized}"
     )
 
 
@@ -539,6 +687,7 @@ def main() -> None:
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    _configure_worker_logging((args.worker_token,))
 
     runner = KaggleWorkerRunner(
         backend_url=args.backend_url,
@@ -574,4 +723,5 @@ __all__ = [
     "DEFAULT_IDLE_BACKOFF_SECONDS",
     "KaggleWorkerRunner",
     "json_prompt_for_task",
+    "redact_worker_text",
 ]

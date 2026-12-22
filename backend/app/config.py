@@ -30,9 +30,36 @@ class Settings(BaseSettings):
     GROQ_API_KEY: str = ""
     GROQ_MODEL: str = "openai/gpt-oss-20b"
 
-    # Feature flags
-    ENABLE_QUESTION_BANKS: bool = True
-    ENABLE_HANDWRITING_PROFILES: bool = True
+    # Feature flags (safe-off rollout defaults)
+    ENABLE_QUESTION_BANKS: bool = False
+    ENABLE_HANDWRITING_PROFILES: bool = False
+
+    # CORS (EXT-08)
+    CORS_ALLOW_ORIGINS: str | None = None
+
+    @property
+    def cors_allow_origins_list(self) -> list[str]:
+        import json
+
+        raw = self.CORS_ALLOW_ORIGINS
+        if raw is None:
+            env = (getattr(self, "ENVIRONMENT", "development") or "development").strip().lower()
+            if env in {"development", "dev", "local", "test"}:
+                return [
+                    "http://localhost:8081",
+                    "http://127.0.0.1:8081",
+                    "http://localhost:19006",
+                ]
+            return []
+        if isinstance(raw, list):
+            return [str(item).strip() for item in raw if str(item).strip()]
+        stripped = str(raw).strip()
+        if not stripped:
+            return []
+        if stripped.startswith("["):
+            parsed = json.loads(stripped)
+            return [str(item).strip() for item in parsed if str(item).strip()]
+        return [part.strip() for part in stripped.split(",") if part.strip()]
 
     # Database
     DATABASE_URL: str = "sqlite+aiosqlite:///./local_exam.db"

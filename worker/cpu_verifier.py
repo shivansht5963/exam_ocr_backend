@@ -38,6 +38,10 @@ from worker.grid_slicer import slice_capture_grid
 from worker.ml_bridge import PREPROCESSING_VERSION, PROMPT_VERSION
 from worker.pdf_and_template import (
     PdfVerificationError,
+    _LABEL_LINE_RE,
+    _build_expected_lookup,
+    _extract_template_boxes,
+    _resolve_label_match,
     align_printed_template,
     map_ordinary_paper_pages,
     verify_and_extract_pdf_subprocess,
@@ -178,7 +182,30 @@ def handle_map_submission_pages(
 
     if capture_mode == CaptureMode.TEMPLATE_FIRST:
         template_layout = dict(payload.get("template_layout", {}))
+        expected_paper_version = template_layout.get("paper_version")
         spans_by_label: dict[str, list[SuggestedSpanItem]] = {lbl: [] for lbl in expected_labels}
+        ambiguous_labels: set[str] = set()
+        mismatched_labels: set[str] = set()
+        raw_ocr_texts = payload.get("ocr_texts")
+        _, expected_lookup = _build_expected_lookup(expected_labels)
+
+        def _get_page_text_hint(p: dict[str, Any], p_id: UUID, p_num: int) -> str:
+            parts: list[str] = []
+            for key in ("detected_header_tag", "header_tag", "ocr_text"):
+                if p.get(key):
+                    parts.append(str(p[key]))
+            if p.get("paper_version") or p.get("detected_page_number"):
+                pv_hint = p.get("paper_version") or expected_paper_version or "UNKNOWN"
+                pn_hint = p.get("detected_page_number") or p_num
+                parts.append(f"TAG:{pv_hint}|P{pn_hint}")
+            if isinstance(raw_ocr_texts, dict):
+                for lookup_key in (str(p_num), p_num, str(p_id)):
+                    if lookup_key in raw_ocr_texts and raw_ocr_texts[lookup_key]:
+                        val = raw_ocr_texts[lookup_key]
+                        if isinstance(val, str):
+                            parts.append(val)
+                        break
+            return "\n".join(parts)
 
         for idx, page in enumerate(sorted(pages, key=lambda p: int(p.get("page_number", 1)))):
             page_id = UUID(str(page["page_id"]))
@@ -191,6 +218,7 @@ def handle_map_submission_pages(
                 or job.download_urls.get(f"page_{page_num}")
                 or _first_url(job.download_urls, (str(page_id), media_id))
             )
+            page_expected_boxes = _extract_template_boxes(template_layout, page_number=page_num)
             if not url:
                 alignments.append(
                     PageAlignmentItem(
@@ -201,50 +229,157 @@ def handle_map_submission_pages(
                         quality_warnings=["missing_page_download_url"],
                     )
                 )
+                for box in page_expected_boxes:
+                    mismatched_labels.add(str(box["question_label"]))
                 continue
 
             img_path = work_dir / f"page_{page_num}_{page_id}.png"
             download_fn(url, img_path)
+            hint_text = _get_page_text_hint(page, page_id, page_num)
             aligned_res = align_printed_template(
                 img_path,
                 template_layout,
-                page_number=page_num if template_layout.get("multi_page") else None,
+                page_number=page_num,
+                expected_paper_version=expected_paper_version,
+                page_header_text=hint_text or None,
             )
+
+            warnings = list(aligned_res.quality_warnings)
+            has_identity_mismatch = any(
+                w.startswith(
+                    (
+                        "paper_version_mismatch",
+                        "page_number_mismatch",
+                        "page_number_out_of_template_range",
+                        "unreadable_page_identity_strip",
+                    )
+                )
+                for w in warnings
+            )
+
+            if not aligned_res.aligned:
+                for box in page_expected_boxes:
+                    lbl = str(box["question_label"])
+                    ambiguous_labels.add(lbl)
+                    if has_identity_mismatch:
+                        mismatched_labels.add(lbl)
+                if not has_identity_mismatch:
+                    for box in aligned_res.mapped_boxes:
+                        lbl = str(box["question_label"])
+                        ambiguous_labels.add(lbl)
+                        spans_by_label.setdefault(lbl, []).append(
+                            SuggestedSpanItem(
+                                page_id=page_id,
+                                page_revision=page_rev,
+                                span_order=len(spans_by_label.get(lbl, [])) + 1,
+                                norm_bbox=box["norm_bbox"],
+                                source=SpanSource.TEMPLATE_BOX,
+                                is_confirmed=False,
+                            )
+                        )
+            elif aligned_res.is_continuation_page:
+                cont_text = hint_text
+                if not cont_text and page_ocr_fn is not None:
+                    cont_text = str(page_ocr_fn(img_path, page) or "")
+                matched_cont_labels: list[str] = []
+                if cont_text:
+                    for line in cont_text.splitlines():
+                        stripped = line.strip()
+                        if not stripped or stripped.upper().startswith("TAG:"):
+                            continue
+                        if page.get("continuation_question_label"):
+                            m_lbl = _resolve_label_match(
+                                str(page["continuation_question_label"]), True, expected_lookup
+                            )
+                            if m_lbl and m_lbl not in matched_cont_labels:
+                                matched_cont_labels.append(m_lbl)
+                        m = _LABEL_LINE_RE.match(stripped)
+                        if m:
+                            has_prefix = bool(m.group("prefix")) or "." in stripped[:8] or ")" in stripped[:8]
+                            m_lbl = _resolve_label_match(m.group("num"), has_prefix, expected_lookup)
+                            if m_lbl and m_lbl not in matched_cont_labels:
+                                matched_cont_labels.append(m_lbl)
+                elif page.get("continuation_question_label"):
+                    m_lbl = _resolve_label_match(
+                        str(page["continuation_question_label"]), True, expected_lookup
+                    )
+                    if m_lbl:
+                        matched_cont_labels.append(m_lbl)
+
+                if matched_cont_labels and aligned_res.continuation_boxes:
+                    cb_nb = NormBBox.model_validate(aligned_res.continuation_boxes[0]["norm_bbox"])
+                    for lbl in matched_cont_labels:
+                        ambiguous_labels.add(lbl)
+                        spans_by_label.setdefault(lbl, []).append(
+                            SuggestedSpanItem(
+                                page_id=page_id,
+                                page_revision=page_rev,
+                                span_order=len(spans_by_label.get(lbl, [])) + 1,
+                                norm_bbox=cb_nb,
+                                source=SpanSource.TEMPLATE_BOX,
+                                is_confirmed=False,
+                            )
+                        )
+                    if "continuation_routed_requires_confirmation" not in warnings:
+                        warnings.append("continuation_routed_requires_confirmation")
+                else:
+                    stripped_lines = [
+                        ln.strip()
+                        for ln in cont_text.splitlines()
+                        if ln.strip() and not ln.strip().upper().startswith("TAG:")
+                    ]
+                    if stripped_lines:
+                        if "continuation_unlabelled_content" not in warnings:
+                            warnings.append("continuation_unlabelled_content")
+                    elif "continuation_page_requires_explicit_link" not in warnings:
+                        warnings.append("continuation_page_requires_explicit_link")
+            else:
+                for box in aligned_res.mapped_boxes:
+                    lbl = str(box["question_label"])
+                    confirmed = bool(box["is_confirmed"])
+                    if not confirmed:
+                        ambiguous_labels.add(lbl)
+                    spans_by_label.setdefault(lbl, []).append(
+                        SuggestedSpanItem(
+                            page_id=page_id,
+                            page_revision=page_rev,
+                            span_order=len(spans_by_label.get(lbl, [])) + 1,
+                            norm_bbox=box["norm_bbox"],
+                            source=SpanSource.TEMPLATE_BOX,
+                            is_confirmed=confirmed,
+                        )
+                    )
+
             alignments.append(
                 PageAlignmentItem(
                     page_id=page_id,
                     page_revision=page_rev,
                     aligned=aligned_res.aligned,
                     homography=aligned_res.homography,
-                    quality_warnings=aligned_res.quality_warnings,
+                    quality_warnings=warnings,
+                    is_continuation_page=aligned_res.is_continuation_page,
+                    continuation_boxes=aligned_res.continuation_boxes,
                 )
             )
-            for box in aligned_res.mapped_boxes:
-                lbl = str(box["question_label"])
-                spans_by_label.setdefault(lbl, []).append(
-                    SuggestedSpanItem(
-                        page_id=page_id,
-                        page_revision=page_rev,
-                        span_order=len(spans_by_label.get(lbl, [])) + 1,
-                        norm_bbox=box["norm_bbox"],
-                        source=SpanSource.TEMPLATE_BOX,
-                        is_confirmed=bool(box["is_confirmed"]),
-                    )
-                )
 
         ordered_labels = expected_labels or list(spans_by_label.keys())
-        suggested_answers = [
-            SuggestedAnswerItem(
-                question_label=lbl,
-                mapping_status=(
-                    MappingStatus.MAPPED
-                    if spans_by_label.get(lbl)
-                    else MappingStatus.POTENTIALLY_BLANK
-                ),
-                spans=spans_by_label.get(lbl, []),
+        suggested_answers = []
+        for lbl in ordered_labels:
+            spans = spans_by_label.get(lbl, [])
+            has_confirmed = bool(spans) and all(sp.is_confirmed for sp in spans)
+            if not spans:
+                status = MappingStatus.POTENTIALLY_BLANK
+            elif has_confirmed and lbl not in ambiguous_labels and lbl not in mismatched_labels:
+                status = MappingStatus.MAPPED
+            else:
+                status = MappingStatus.AMBIGUOUS
+            suggested_answers.append(
+                SuggestedAnswerItem(
+                    question_label=lbl,
+                    mapping_status=status,
+                    spans=spans,
+                )
             )
-            for lbl in ordered_labels
-        ]
     else:
         raw_ocr_texts = payload.get("ocr_texts")
         page_texts: dict[int, Any] = {}
@@ -453,10 +588,14 @@ class CpuLocalWorker:
         download_fn: DownloadFn | None = None,
         upload_fn: UploadFn | None = None,
         fake_vlm: FakeVlmEngine | None = None,
+        allow_fake_engine: bool = False,
     ) -> None:
+        if fake_vlm is not None and not allow_fake_engine:
+            raise ValueError("FakeVlmEngine requires explicit allow_fake_engine=True opt-in.")
         self._download_fn = download_fn or self._default_download
         self._upload_fn = upload_fn or self._default_upload
-        self.fake_vlm = fake_vlm or FakeVlmEngine()
+        self.allow_fake_engine = bool(allow_fake_engine)
+        self.fake_vlm = fake_vlm if fake_vlm is not None else (FakeVlmEngine() if allow_fake_engine else None)
 
     @staticmethod
     def _default_download(url: str, dest: Path) -> Path:
@@ -514,13 +653,16 @@ class CpuLocalWorker:
                 )
 
             if kind == TaskKind.MAP_SUBMISSION_PAGES:
+                page_ocr = (
+                    (lambda img_path, page: self.fake_vlm.ocr_handwriting(img_path, page))
+                    if (self.allow_fake_engine and self.fake_vlm is not None)
+                    else None
+                )
                 return handle_map_submission_pages(
                     job,
                     work_dir=work_dir,
                     download_fn=self._download_fn,
-                    page_ocr_fn=lambda img_path, page: self.fake_vlm.ocr_handwriting(
-                        img_path, page
-                    ),
+                    page_ocr_fn=page_ocr,
                 )
 
             if kind == TaskKind.SLICE_CAPTURE_GRID:
@@ -529,6 +671,13 @@ class CpuLocalWorker:
                     work_dir=work_dir,
                     download_fn=self._download_fn,
                     upload_fn=self._upload_fn,
+                )
+
+            if not self.allow_fake_engine or self.fake_vlm is None:
+                raise WorkerTaskError(
+                    "GPU_ENGINE_UNAVAILABLE",
+                    f"Task {kind.value} requires a GPU/VLM worker; FakeVlmEngine fallback is disabled.",
+                    retryable=True,
                 )
 
             if kind in (TaskKind.OCR_HANDWRITING, TaskKind.OCR_WRITING_SAMPLE):

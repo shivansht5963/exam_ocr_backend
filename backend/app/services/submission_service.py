@@ -1411,9 +1411,49 @@ async def _recompute_submission_state_after_job(
             )
         ).all()
     )
-    has_unresolved = (not statuses) or any(
-        st in (MappingStatus.AMBIGUOUS, MappingStatus.POTENTIALLY_BLANK)
-        for st in statuses
+    page_alignments = list(
+        (
+            await session.scalars(
+                select(SubmissionPage.template_alignment_json).where(
+                    SubmissionPage.school_id == sub.school_id,
+                    SubmissionPage.submission_id == sub.id,
+                    SubmissionPage.is_active.is_(True),
+                )
+            )
+        ).all()
+    )
+    has_alignment_issue = False
+    for al_meta in page_alignments:
+        if not isinstance(al_meta, dict):
+            continue
+        if al_meta.get("aligned") is False:
+            has_alignment_issue = True
+            break
+        warnings = [str(w) for w in (al_meta.get("quality_warnings") or [])]
+        if any(
+            w.startswith(
+                (
+                    "paper_version_mismatch",
+                    "page_number_mismatch",
+                    "page_number_out_of_template_range",
+                    "continuation_unlabelled_content",
+                    "missing_corner_fiducials",
+                    "unreadable_page_identity_strip",
+                    "missing_page_download_url",
+                )
+            )
+            for w in warnings
+        ):
+            has_alignment_issue = True
+            break
+
+    has_unresolved = (
+        has_alignment_issue
+        or (not statuses)
+        or any(
+            st in (MappingStatus.AMBIGUOUS, MappingStatus.POTENTIALLY_BLANK)
+            for st in statuses
+        )
     )
     sub.state = SubmissionState.NEEDS_INPUT if has_unresolved else SubmissionState.NEEDS_REVIEW
     sub.etag += 1
@@ -1460,6 +1500,8 @@ async def _handle_map_submission_pages_result(
                 "aligned": al.aligned,
                 "homography": al.homography,
                 "quality_warnings": al.quality_warnings,
+                "is_continuation_page": al.is_continuation_page,
+                "continuation_boxes": al.continuation_boxes,
             }
 
     eqs = list(
@@ -1492,6 +1534,11 @@ async def _handle_map_submission_pages_result(
 
     for eq in eqs:
         sug = suggestions_by_label.get(eq.label.strip().lower())
+        sug_status = sug.mapping_status if sug else MappingStatus.POTENTIALLY_BLANK
+        if parsed.capture_mode == CaptureMode.TEMPLATE_FIRST and sug_status == MappingStatus.MAPPED:
+            if sug is None or not sug.spans or not all(sp.is_confirmed for sp in sug.spans):
+                sug_status = MappingStatus.AMBIGUOUS
+
         ans = ans_by_eq.get(eq.id)
         if ans is None:
             ans = Answer(
@@ -1499,14 +1546,14 @@ async def _handle_map_submission_pages_result(
                 submission_id=sub.id,
                 exam_question_id=eq.id,
                 current_revision_num=0,
-                mapping_status=(sug.mapping_status if sug else MappingStatus.POTENTIALLY_BLANK),
+                mapping_status=sug_status,
                 etag=1,
             )
             session.add(ans)
             await session.flush()
             ans_by_eq[eq.id] = ans
         else:
-            ans.mapping_status = sug.mapping_status if sug else MappingStatus.POTENTIALLY_BLANK
+            ans.mapping_status = sug_status
             ans.etag += 1
 
         await session.execute(
