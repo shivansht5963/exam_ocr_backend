@@ -1,0 +1,63 @@
+"""FastAPI application entrypoint with lifespan migrations, request IDs, and error envelopes."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from uuid import uuid4
+
+from fastapi import FastAPI, Request, Response
+
+from backend.app.api.router import build_api_router
+from backend.app.config import Settings, get_settings
+from backend.app.core.errors import register_exception_handlers
+from backend.app.core.logging import configure_logging
+from backend.app.db.seed import run_startup_migrations_and_seed
+from backend.app.db.session import create_db_engine, create_session_maker
+
+
+def create_app(settings_override: Settings | None = None) -> FastAPI:
+    """Create and configure the FastAPI application."""
+    settings = settings_override or get_settings()
+    configure_logging(settings.LOG_LEVEL)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        cfg = settings_override or get_settings()
+        engine = create_db_engine(cfg.DATABASE_URL)
+        session_maker = create_session_maker(engine)
+        app.state.settings = cfg
+        app.state.db_engine = engine
+        app.state.session_maker = session_maker
+        app.state.schema_ready = False
+
+        await run_startup_migrations_and_seed(engine, cfg)
+        app.state.schema_ready = True
+        try:
+            yield
+        finally:
+            await engine.dispose()
+
+    app = FastAPI(
+        title=settings.APP_NAME,
+        version=settings.APP_VERSION,
+        lifespan=lifespan,
+    )
+
+    if settings_override is not None:
+        app.dependency_overrides[get_settings] = lambda: settings_override
+
+    @app.middleware("http")
+    async def request_id_middleware(request: Request, call_next) -> Response:
+        req_id = request.headers.get("X-Request-Id") or str(uuid4())
+        request.state.request_id = req_id
+        response = await call_next(request)
+        response.headers.setdefault("X-Request-Id", req_id)
+        return response
+
+    register_exception_handlers(app)
+    app.include_router(build_api_router())
+    return app
+
+
+app = create_app()
