@@ -1,0 +1,1 @@
+"""Worker module test suite."""

@@ -1,0 +1,22 @@
+{
+  "id": "shivanshtiwari907/ml-lite-exam-worker",
+  "title": "ML Lite Exam Worker",
+  "code_file": "run_worker_kaggle.ipynb",
+  "language": "python",
+  "kernel_type": "notebook",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "keywords": [
+    "gpu"
+  ],
+  "dataset_sources": [
+    "shivanshtiwari907/exam-ocr-datalake",
+    "shivanshtiwari907/exam-ocr-8b-model"
+  ],
+  "kernel_sources": [],
+  "competition_sources": [],
+  "model_sources": [],
+  "machine_shape": "NvidiaTeslaT4"
+}
