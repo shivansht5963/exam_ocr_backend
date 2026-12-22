@@ -1,0 +1,23 @@
+# Secrets & local runtime env
+.env
+.env.*
+!.env.example
+
+# Local databases & storage
+*.db
+*.sqlite*
+local_storage/
+tmp/
+
+# Python caches & coverage
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
