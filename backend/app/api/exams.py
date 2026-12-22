@@ -27,6 +27,7 @@ from backend.app.schemas.exams import (
     ExamPublishRequest,
     ExamPublishResponse,
     ExamQuestionCreateRequest,
+    ExamQuestionDeleteResponse,
     ExamQuestionResponse,
     ExamResponse,
     QuestionPatchRequest,
@@ -36,6 +37,7 @@ from backend.app.services.exam_service import (
     add_exam_question,
     approve_answer_key,
     create_exam,
+    delete_exam_question,
     get_exam_detail,
     get_exam_print_output,
     list_exams,
@@ -156,6 +158,32 @@ async def add_exam_question_route(
     )
     response.headers["ETag"] = format_etag(etag)
     return eq
+
+
+@router.delete(
+    "/exams/{exam_id}/questions/{exam_question_id}",
+    response_model=ExamQuestionDeleteResponse,
+)
+async def delete_exam_question_route(
+    exam_id: UUID,
+    exam_question_id: UUID,
+    response: Response,
+    if_match: str | None = Header(default=None, alias="If-Match"),
+    principal: Principal = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+    request_id: str = Depends(get_request_id),
+) -> ExamQuestionDeleteResponse:
+    etag, res = await delete_exam_question(
+        db,
+        school_id=principal.school_id,
+        teacher=principal.teacher,
+        exam_id=exam_id,
+        exam_question_id=exam_question_id,
+        if_match_header=if_match,
+        request_id=request_id,
+    )
+    response.headers["ETag"] = format_etag(etag)
+    return res
 
 
 @router.patch("/questions/{question_id}", response_model=QuestionPatchResponse)

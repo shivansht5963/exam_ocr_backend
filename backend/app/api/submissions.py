@@ -23,6 +23,7 @@ from backend.app.schemas.submissions import (
     AnswerDetailResponse,
     AnswerSpansPatchRequest,
     AnswerTextPatchRequest,
+    InboxResponse,
     ManualTakeoverRequest,
     ManualTakeoverResponse,
     SubmissionCreateRequest,
@@ -43,6 +44,7 @@ from backend.app.services.submission_service import (
     attach_submission_pages,
     create_submission,
     get_submission_detail,
+    list_inbox,
     list_submissions,
     manual_takeover,
     patch_answer_spans,
@@ -130,6 +132,28 @@ async def list_submissions_route(
         state=state,
         cursor=cursor,
         limit=limit,
+    )
+
+
+@router.get("/inbox", response_model=InboxResponse)
+async def get_inbox_route(
+    exam_id: UUID | None = Query(default=None),
+    state: SubmissionState | None = Query(default=None),
+    cursor: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    principal: Principal = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> InboxResponse:
+    return await list_inbox(
+        db,
+        school_id=principal.school_id,
+        teacher=principal.teacher,
+        exam_id=exam_id,
+        state=state,
+        cursor=cursor,
+        limit=limit,
+        settings=settings,
     )
 
 

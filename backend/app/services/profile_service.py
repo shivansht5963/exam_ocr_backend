@@ -15,11 +15,12 @@ from uuid import UUID, uuid4
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.config import Settings, get_settings
 from backend.app.core.errors import AppError
+from backend.app.schemas.common import decode_cursor
 from backend.app.db.models import (
     AIJob,
     CaptureSheet,
@@ -60,6 +61,7 @@ from shared.grading_validator import assert_no_forbidden_grading_fields
 from shared.schemas import (
     ConsentPurpose,
     GridSliceResultPayload,
+    JobStatus,
     MediaLifecycleState,
     MediaPurpose,
     OcrResultPayload,
@@ -239,7 +241,7 @@ def _to_character_sample_response(sample: CharacterSample) -> CharacterSampleRes
 
 
 def _to_writing_sample_response(
-    ws: WritingSample, *, job_id: UUID | None = None
+    ws: WritingSample, *, job_id: UUID | None = None, access_url: str | None = None
 ) -> WritingSampleResponse:
     return WritingSampleResponse(
         id=ws.id,
@@ -256,6 +258,7 @@ def _to_writing_sample_response(
         is_verified=ws.is_verified,
         verified_by_teacher_id=ws.verified_by_teacher_id,
         job_id=job_id,
+        access_url=access_url,
         created_at=ws.created_at,
         verified_at=ws.verified_at,
     )
@@ -846,6 +849,91 @@ async def patch_character_sample(
     await db.commit()
     await db.refresh(sample)
     return _to_character_sample_response(sample)
+
+
+async def list_writing_samples(
+    db: AsyncSession,
+    storage: StorageBackend,
+    *,
+    school_id: UUID,
+    teacher: Teacher,
+    student_id: UUID,
+    is_verified: bool | None = None,
+    cursor: str | None = None,
+    limit: int = 50,
+    settings: Settings | None = None,
+) -> list[WritingSampleResponse]:
+    await _verify_student_access(
+        db, school_id=school_id, teacher=teacher, student_id=student_id
+    )
+    stmt = select(WritingSample).where(
+        WritingSample.school_id == school_id,
+        WritingSample.student_id == student_id,
+    )
+    if is_verified is not None:
+        stmt = stmt.where(WritingSample.is_verified.is_(is_verified))
+    if cursor:
+        ts, wid = decode_cursor(cursor)
+        stmt = stmt.where(
+            or_(
+                WritingSample.created_at < ts,
+                and_(WritingSample.created_at == ts, WritingSample.id < wid),
+            )
+        )
+    stmt = stmt.order_by(WritingSample.created_at.desc(), WritingSample.id.desc()).limit(limit)
+    rows = list((await db.scalars(stmt)).all())
+    if not rows:
+        return []
+
+    cfg = settings or get_settings()
+    ttl = cfg.PRESIGN_TTL_SECONDS
+    media_ids = list({ws.source_media_id for ws in rows})
+    media_by_id: dict[UUID, MediaObject] = {}
+    if media_ids:
+        m_rows = (
+            await db.scalars(
+                select(MediaObject).where(
+                    MediaObject.school_id == school_id,
+                    MediaObject.id.in_(media_ids),
+                )
+            )
+        ).all()
+        media_by_id = {m.id: m for m in m_rows}
+
+    ws_ids = [ws.id for ws in rows]
+    active_job_by_ws: dict[UUID, UUID] = {}
+    job_rows = (
+        await db.scalars(
+            select(AIJob)
+            .where(
+                AIJob.school_id == school_id,
+                AIJob.kind == TaskKind.OCR_WRITING_SAMPLE,
+                AIJob.target_entity_id.in_(ws_ids),
+                AIJob.status.in_((JobStatus.QUEUED, JobStatus.CLAIMED, JobStatus.RUNNING)),
+            )
+            .order_by(AIJob.created_at.desc())
+        )
+    ).all()
+    for job in job_rows:
+        if job.target_entity_id is not None and job.target_entity_id not in active_job_by_ws:
+            active_job_by_ws[job.target_entity_id] = job.id
+
+    items: list[WritingSampleResponse] = []
+    for ws in rows:
+        media = media_by_id.get(ws.source_media_id)
+        access_url = (
+            storage.presign_get(media.final_key, expires_in=ttl)
+            if media and media.lifecycle_state == MediaLifecycleState.READY and media.final_key
+            else None
+        )
+        items.append(
+            _to_writing_sample_response(
+                ws,
+                job_id=active_job_by_ws.get(ws.id),
+                access_url=access_url,
+            )
+        )
+    return items
 
 
 async def create_writing_sample(

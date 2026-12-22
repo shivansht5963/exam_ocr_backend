@@ -469,7 +469,11 @@ def test_cpu_local_worker_and_anti_leak_guard(tmp_path: Path) -> None:
         lease_until=now + timedelta(seconds=120),
         payload=grade_req,
     )
-    grade_out = worker.execute_job(good_job)
+    with pytest.raises(Exception, match="GPU/VLM worker"):
+        worker.execute_job(good_job)
+
+    fake_worker = CpuLocalWorker(allow_fake_engine=True)
+    grade_out = fake_worker.execute_job(good_job)
     validated = validate_grading_suggestion(grade_req, grade_out)
     assert validated.validation_status.value == "VALID"
 

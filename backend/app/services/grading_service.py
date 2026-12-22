@@ -830,18 +830,21 @@ async def list_exam_roster(
     if exam.current_version_id is None:
         return []
 
-    rows = list(
-        (
-            await db.scalars(
-                select(ExamRoster)
-                .where(
-                    ExamRoster.school_id == school_id,
-                    ExamRoster.exam_version_id == exam.current_version_id,
-                )
-                .order_by(ExamRoster.roll_number.asc())
+    rows = (
+        await db.execute(
+            select(ExamRoster, Student)
+            .outerjoin(
+                Student,
+                (Student.school_id == ExamRoster.school_id)
+                & (Student.id == ExamRoster.student_id),
             )
-        ).all()
-    )
+            .where(
+                ExamRoster.school_id == school_id,
+                ExamRoster.exam_version_id == exam.current_version_id,
+            )
+            .order_by(ExamRoster.roll_number.asc())
+        )
+    ).all()
     return [
         ExamRosterResponse(
             id=r.id,
@@ -850,6 +853,8 @@ async def list_exam_roster(
             enrolment_id=r.enrolment_id,
             student_id=r.student_id,
             roll_number=r.roll_number,
+            display_name=st.display_name if st else None,
+            school_record_id=st.school_record_id if st else None,
             attendance_status=r.attendance_status,
             exclusion_reason=r.exclusion_reason,
             updated_by_teacher_id=r.updated_by_teacher_id,
@@ -857,7 +862,7 @@ async def list_exam_roster(
             created_at=r.created_at,
             updated_at=r.updated_at,
         )
-        for r in rows
+        for r, st in rows
     ]
 
 
@@ -946,6 +951,12 @@ async def update_exam_roster(
     )
     await db.commit()
     await db.refresh(roster)
+    st = await db.scalar(
+        select(Student).where(
+            Student.school_id == school_id,
+            Student.id == roster.student_id,
+        )
+    )
     return ExamRosterResponse(
         id=roster.id,
         school_id=roster.school_id,
@@ -953,6 +964,8 @@ async def update_exam_roster(
         enrolment_id=roster.enrolment_id,
         student_id=roster.student_id,
         roll_number=roster.roll_number,
+        display_name=st.display_name if st else None,
+        school_record_id=st.school_record_id if st else None,
         attendance_status=roster.attendance_status,
         exclusion_reason=roster.exclusion_reason,
         updated_by_teacher_id=roster.updated_by_teacher_id,

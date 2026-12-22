@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, Response, status
+from fastapi import APIRouter, Body, Depends, Query, Response, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,6 +17,7 @@ from backend.app.api.deps import (
 from backend.app.config import Settings, get_settings
 from backend.app.core.concurrency import format_etag
 from backend.app.core.flags import require_feature
+from backend.app.schemas.common import CursorPage
 from backend.app.schemas.qbank import (
     ExamImportQuestionsRequest,
     ExamImportQuestionsResponse,
@@ -28,6 +29,7 @@ from backend.app.schemas.qbank import (
     QuestionBankDetailResponse,
     QuestionBankSaveRequest,
     QuestionBankSaveResponse,
+    QuestionBankSummaryResponse,
 )
 from backend.app.services.qbank_service import (
     analyze_question_bank,
@@ -35,6 +37,7 @@ from backend.app.services.qbank_service import (
     generate_answer_key,
     get_question_bank_detail,
     import_questions_to_exam,
+    list_question_banks,
     save_question_bank,
 )
 
@@ -42,6 +45,28 @@ router = APIRouter(
     tags=["qbank"],
     dependencies=[Depends(require_feature("ENABLE_QUESTION_BANKS"))],
 )
+
+
+@router.get("/question-banks", response_model=CursorPage[QuestionBankSummaryResponse])
+async def list_question_banks_route(
+    subject_id: UUID | None = Query(default=None),
+    is_saved: bool | None = Query(default=None),
+    status_filter: str | None = Query(default=None, alias="status"),
+    cursor: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    principal: Principal = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+) -> CursorPage[QuestionBankSummaryResponse]:
+    return await list_question_banks(
+        db,
+        school_id=principal.school_id,
+        teacher=principal.teacher,
+        subject_id=subject_id,
+        is_saved=is_saved,
+        status=status_filter,
+        cursor=cursor,
+        limit=limit,
+    )
 
 
 @router.post(

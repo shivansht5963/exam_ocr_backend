@@ -54,6 +54,20 @@ class BankQuestionItemResponse(BaseModel):
     created_at: datetime
 
 
+class QuestionBankSummaryResponse(BaseModel):
+    id: UUID
+    school_id: UUID
+    owner_teacher_id: UUID
+    subject_id: UUID
+    title: str
+    status: str
+    is_saved: bool
+    question_count: int = 0
+    file_count: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+
 class QuestionBankAnalyzeRequest(BaseModel):
     use_cloud_ai: bool = True
 
@@ -146,6 +160,7 @@ __all__ = [
     "QuestionBankAnalyzeResponse",
     "QuestionBankCreateRequest",
     "QuestionBankDetailResponse",
+    "QuestionBankSummaryResponse",
     "QuestionBankSaveItem",
     "QuestionBankSaveRequest",
     "QuestionBankSaveResponse",

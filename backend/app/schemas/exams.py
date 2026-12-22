@@ -232,3 +232,9 @@ class PrintLayoutJsonResponse(BaseModel):
     teacher_key_pdf_media_id: UUID | None = None
     template_layout: dict[str, Any]
     teacher_keys: list[dict[str, Any]] | None = None
+
+
+class ExamQuestionDeleteResponse(BaseModel):
+    deleted_exam_question_id: UUID
+    exam_id: UUID
+    etag: int

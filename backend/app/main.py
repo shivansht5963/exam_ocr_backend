@@ -49,9 +49,17 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
 
     from fastapi.middleware.cors import CORSMiddleware
 
+    env_name = (getattr(settings, "ENVIRONMENT", "development") or "development").strip().lower()
+    dev_origin_regex = (
+        r"^https?://(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[0-1])\.\d+\.\d+)(:\d+)?$"
+        if settings.CORS_ALLOW_ORIGINS is None and env_name in {"development", "dev", "local"}
+        else None
+    )
+
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=resolved.cors_allow_origins_list,
+        allow_origins=settings.cors_allow_origins_list,
+        allow_origin_regex=dev_origin_regex,
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["*"],

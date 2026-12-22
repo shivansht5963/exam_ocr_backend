@@ -8,7 +8,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.config import Settings, get_settings
@@ -30,6 +30,7 @@ from backend.app.db.models import (
     Teacher,
     TeacherClass,
 )
+from backend.app.schemas.common import CursorPage, decode_cursor, encode_cursor
 from backend.app.schemas.exams import AnswerKeyResponse, ExamQuestionResponse
 from backend.app.schemas.qbank import (
     BankFileResponse,
@@ -42,6 +43,7 @@ from backend.app.schemas.qbank import (
     QuestionBankDetailResponse,
     QuestionBankSaveRequest,
     QuestionBankSaveResponse,
+    QuestionBankSummaryResponse,
 )
 from backend.app.services.audit_service import write_audit_log
 from backend.app.services.auth_service import verify_class_access
@@ -161,6 +163,92 @@ async def _load_bank_question_items(
             )
         )
     return items
+
+
+async def list_question_banks(
+    db: AsyncSession,
+    *,
+    school_id: UUID,
+    teacher: Teacher,
+    subject_id: UUID | None = None,
+    is_saved: bool | None = None,
+    status: str | None = None,
+    cursor: str | None = None,
+    limit: int = 50,
+) -> CursorPage[QuestionBankSummaryResponse]:
+    stmt = select(QuestionBank).where(QuestionBank.school_id == school_id)
+    if teacher.role != UserRole.SCHOOL_ADMIN:
+        stmt = stmt.where(QuestionBank.owner_teacher_id == teacher.id)
+    if subject_id is not None:
+        stmt = stmt.where(QuestionBank.subject_id == subject_id)
+    if is_saved is not None:
+        stmt = stmt.where(QuestionBank.is_saved.is_(is_saved))
+    if status is not None and status.strip():
+        stmt = stmt.where(QuestionBank.status == status.strip().upper())
+
+    if cursor:
+        ts, bid = decode_cursor(cursor)
+        stmt = stmt.where(
+            or_(
+                QuestionBank.created_at < ts,
+                and_(QuestionBank.created_at == ts, QuestionBank.id < bid),
+            )
+        )
+    stmt = stmt.order_by(QuestionBank.created_at.desc(), QuestionBank.id.desc()).limit(limit + 1)
+    rows = list((await db.scalars(stmt)).all())
+    has_more = len(rows) > limit
+    page = rows[:limit]
+    next_cursor = (
+        encode_cursor(page[-1].created_at, page[-1].id)
+        if has_more and page
+        else None
+    )
+
+    bank_ids = [b.id for b in page]
+    file_counts: dict[UUID, int] = {}
+    q_counts: dict[UUID, int] = {}
+    if bank_ids:
+        bf_rows = (
+            await db.execute(
+                select(BankFile.question_bank_id, func.count(BankFile.id))
+                .where(
+                    BankFile.school_id == school_id,
+                    BankFile.question_bank_id.in_(bank_ids),
+                )
+                .group_by(BankFile.question_bank_id)
+            )
+        ).all()
+        file_counts = {bid: int(cnt) for bid, cnt in bf_rows}
+
+        q_rows = (
+            await db.execute(
+                select(Question.question_bank_id, func.count(Question.id))
+                .where(
+                    Question.school_id == school_id,
+                    Question.question_bank_id.in_(bank_ids),
+                )
+                .group_by(Question.question_bank_id)
+            )
+        ).all()
+        q_counts = {bid: int(cnt) for bid, cnt in q_rows if bid is not None}
+
+    items = [
+        QuestionBankSummaryResponse(
+            id=b.id,
+            school_id=b.school_id,
+            owner_teacher_id=b.owner_teacher_id,
+            subject_id=b.subject_id,
+            title=b.title,
+            status=b.status,
+            is_saved=b.is_saved,
+            question_count=q_counts.get(b.id, 0),
+            file_count=file_counts.get(b.id, 0),
+            created_at=b.created_at,
+            updated_at=b.updated_at,
+        )
+        for b in page
+    ]
+    return CursorPage(items=items, next_cursor=next_cursor)
 
 
 async def _get_bank_with_access(

@@ -96,12 +96,7 @@ async def seed_initial_data(session: AsyncSession, settings: Settings) -> None:
                         school_id=first_school_id,
                         name="default-worker",
                         token_hash=token_hash,
-                        allowed_skills_json=[
-                    TaskKind.VERIFY_MEDIA.value,
-                    TaskKind.EXTRACT_PDF_TEXT.value,
-                    TaskKind.MAP_SUBMISSION_PAGES.value,
-                    TaskKind.SLICE_CAPTURE_GRID.value,
-                ],
+                        allowed_skills_json=[k.value for k in TaskKind],
                         is_active=True,
                     )
                 )
@@ -189,12 +184,7 @@ async def seed_initial_data(session: AsyncSession, settings: Settings) -> None:
             school_id=school.id,
             name="default-worker",
             token_hash=worker_token_hash,
-            allowed_skills_json=[
-                    TaskKind.VERIFY_MEDIA.value,
-                    TaskKind.EXTRACT_PDF_TEXT.value,
-                    TaskKind.MAP_SUBMISSION_PAGES.value,
-                    TaskKind.SLICE_CAPTURE_GRID.value,
-                ],
+            allowed_skills_json=[k.value for k in TaskKind],
             is_active=True,
         )
     )

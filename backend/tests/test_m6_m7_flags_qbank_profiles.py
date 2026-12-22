@@ -106,6 +106,7 @@ def _drain_worker_once(client: httpx.AsyncClient, worker_token: str) -> int:
         worker_id="m6-m7-test-worker",
         worker_token=worker_token,
         skills=list(TaskKind),
+        allow_fake_engine=True,
         http_client=sync_client,
     )
     processed = 0

@@ -93,6 +93,7 @@ class WritingSampleResponse(BaseModel):
     is_verified: bool
     verified_by_teacher_id: UUID | None = None
     job_id: UUID | None = None
+    access_url: str | None = None
     created_at: datetime
     verified_at: datetime | None = None
 

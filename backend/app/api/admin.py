@@ -15,7 +15,7 @@ from backend.app.api.deps import (
     get_storage,
     require_admin,
 )
-from backend.app.db.models import AuditLog, SchoolClass, Subject, TeacherClass
+from backend.app.db.models import AuditLog, SchoolClass, Subject, Teacher, TeacherClass
 from backend.app.schemas.auth import (
     AdminCreateTeacherRequest,
     AdminPatchTeacherRequest,
@@ -49,6 +49,40 @@ def _to_teacher_summary(t) -> TeacherSummary:
         role=t.role,
         is_active=t.is_active,
         created_at=t.created_at,
+    )
+
+
+@router.get("/admin/teachers", response_model=CursorPage[TeacherSummary])
+async def list_teachers(
+    is_active: bool | None = Query(default=None),
+    cursor: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    principal: Principal = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> CursorPage[TeacherSummary]:
+    stmt = select(Teacher).where(Teacher.school_id == principal.school_id)
+    if is_active is not None:
+        stmt = stmt.where(Teacher.is_active.is_(is_active))
+    if cursor:
+        ts, tid = decode_cursor(cursor)
+        stmt = stmt.where(
+            or_(
+                Teacher.created_at > ts,
+                and_(Teacher.created_at == ts, Teacher.id > tid),
+            )
+        )
+    stmt = stmt.order_by(Teacher.created_at.asc(), Teacher.id.asc()).limit(limit + 1)
+    rows = list((await db.scalars(stmt)).all())
+    has_more = len(rows) > limit
+    page_rows = rows[:limit]
+    next_cursor = (
+        encode_cursor(page_rows[-1].created_at, page_rows[-1].id)
+        if has_more and page_rows
+        else None
+    )
+    return CursorPage(
+        items=[_to_teacher_summary(t) for t in page_rows],
+        next_cursor=next_cursor,
     )
 
 

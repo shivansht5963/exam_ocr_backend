@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy import and_, delete, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.config import Settings, get_settings
@@ -25,11 +25,16 @@ from backend.app.db.models import (
     GradeDraft,
     MediaObject,
     OcrRun,
+    SchoolClass,
+    Student,
+    Subject,
     Submission,
     SubmissionPage,
     Teacher,
+    TeacherClass,
 )
 from backend.app.schemas.common import CursorPage, decode_cursor, encode_cursor
+from backend.app.schemas.jobs import AIStatusResponse
 from backend.app.schemas.submissions import (
     AnswerDetailResponse,
     AnswerRevisionResponse,
@@ -38,6 +43,8 @@ from backend.app.schemas.submissions import (
     AnswerTextPatchRequest,
     GradeDecisionResponse,
     GradeDraftResponse,
+    InboxResponse,
+    InboxSubmissionItem,
     ManualTakeoverResponse,
     SubmissionCreateRequest,
     SubmissionDetailResponse,
@@ -51,12 +58,14 @@ from backend.app.services.auth_service import verify_class_access
 from backend.app.services.job_service import (
     cancel_active_jobs_for_entity,
     enqueue_job,
+    get_ai_status,
     register_job_fail_handler,
     register_job_result_handler,
 )
 from backend.app.services.storage_service import StorageBackend
 from shared.schemas import (
     AttendanceStatus,
+    CaptureMode,
     CriterionScoreItem,
     ExamState,
     JobStatus,
@@ -74,7 +83,9 @@ from shared.schemas import (
 _HANDLERS_REGISTERED = False
 
 
-def _to_submission_response(sub: Submission) -> SubmissionResponse:
+def _to_submission_response(
+    sub: Submission, *, summary: dict[str, Any] | None = None
+) -> SubmissionResponse:
     return SubmissionResponse(
         id=sub.id,
         school_id=sub.school_id,
@@ -94,7 +105,85 @@ def _to_submission_response(sub: Submission) -> SubmissionResponse:
         etag=sub.etag,
         created_at=sub.created_at,
         updated_at=sub.updated_at,
+        roll_number=summary.get("roll_number") if summary else None,
+        student_display_name=summary.get("student_display_name") if summary else None,
+        page_count=summary.get("page_count") if summary else None,
+        mapped_answer_count=summary.get("mapped_answer_count") if summary else None,
+        unresolved_answer_count=summary.get("unresolved_answer_count") if summary else None,
+        total_answer_count=summary.get("total_answer_count") if summary else None,
     )
+
+
+async def _load_submission_summary_map(
+    db: AsyncSession,
+    *,
+    school_id: UUID,
+    subs: list[Submission],
+) -> dict[UUID, dict[str, Any]]:
+    if not subs:
+        return {}
+    sub_ids = [s.id for s in subs]
+    roster_ids = list({s.exam_roster_id for s in subs})
+
+    roster_rows = (
+        await db.execute(
+            select(ExamRoster.id, ExamRoster.roll_number, Student.display_name)
+            .outerjoin(
+                Student,
+                (Student.school_id == ExamRoster.school_id)
+                & (Student.id == ExamRoster.student_id),
+            )
+            .where(
+                ExamRoster.school_id == school_id,
+                ExamRoster.id.in_(roster_ids),
+            )
+        )
+    ).all()
+    roster_info = {rid: (roll, name) for rid, roll, name in roster_rows}
+
+    page_rows = (
+        await db.execute(
+            select(SubmissionPage.submission_id, func.count(SubmissionPage.id))
+            .where(
+                SubmissionPage.school_id == school_id,
+                SubmissionPage.submission_id.in_(sub_ids),
+                SubmissionPage.is_active.is_(True),
+            )
+            .group_by(SubmissionPage.submission_id)
+        )
+    ).all()
+    page_counts = {sid: int(cnt) for sid, cnt in page_rows}
+
+    answer_rows = (
+        await db.execute(
+            select(Answer.submission_id, Answer.mapping_status).where(
+                Answer.school_id == school_id,
+                Answer.submission_id.in_(sub_ids),
+            )
+        )
+    ).all()
+    mapped_counts: dict[UUID, int] = {sid: 0 for sid in sub_ids}
+    unresolved_counts: dict[UUID, int] = {sid: 0 for sid in sub_ids}
+    total_counts: dict[UUID, int] = {sid: 0 for sid in sub_ids}
+    for sid, m_status in answer_rows:
+        total_counts[sid] = total_counts.get(sid, 0) + 1
+        if m_status in (MappingStatus.MAPPED, MappingStatus.CONFIRMED_BLANK):
+            mapped_counts[sid] = mapped_counts.get(sid, 0) + 1
+        elif m_status in (MappingStatus.AMBIGUOUS, MappingStatus.POTENTIALLY_BLANK):
+            unresolved_counts[sid] = unresolved_counts.get(sid, 0) + 1
+
+    out: dict[UUID, dict[str, Any]] = {}
+    for s in subs:
+        roll, name = roster_info.get(s.exam_roster_id, ("", ""))
+        out[s.id] = {
+            "roll_number": roll or "",
+            "student_display_name": name or "",
+            "page_count": page_counts.get(s.id, 0),
+            "mapped_answer_count": mapped_counts.get(s.id, 0),
+            "unresolved_answer_count": unresolved_counts.get(s.id, 0),
+            "total_answer_count": total_counts.get(s.id, 0),
+        }
+    return out
 
 
 def _to_span_response(sp: AnswerSpan) -> AnswerSpanResponse:
@@ -366,9 +455,132 @@ async def list_submissions(
     has_more = len(rows) > limit
     page = rows[:limit]
     next_cursor = encode_cursor(page[-1].created_at, page[-1].id) if has_more and page else None
+    summary_map = await _load_submission_summary_map(db, school_id=school_id, subs=page)
     return CursorPage(
-        items=[_to_submission_response(s) for s in page],
+        items=[_to_submission_response(s, summary=summary_map.get(s.id)) for s in page],
         next_cursor=next_cursor,
+    )
+
+
+async def list_inbox(
+    db: AsyncSession,
+    *,
+    school_id: UUID,
+    teacher: Teacher,
+    exam_id: UUID | None = None,
+    state: SubmissionState | None = None,
+    cursor: str | None = None,
+    limit: int = 50,
+    settings: Settings | None = None,
+) -> InboxResponse:
+    assigned_exists = exists(
+        select(TeacherClass.id).where(
+            TeacherClass.school_id == Exam.school_id,
+            TeacherClass.teacher_id == teacher.id,
+            TeacherClass.class_id == Exam.class_id,
+            TeacherClass.subject_id == Exam.subject_id,
+        )
+    )
+    stmt = (
+        select(Submission, Exam)
+        .join(
+            Exam,
+            (Exam.school_id == Submission.school_id) & (Exam.id == Submission.exam_id),
+        )
+        .where(
+            Submission.school_id == school_id,
+            assigned_exists,
+        )
+    )
+    if exam_id is not None:
+        stmt = stmt.where(Submission.exam_id == exam_id)
+    if state is not None:
+        stmt = stmt.where(Submission.state == state)
+
+    if cursor:
+        ts, sid = decode_cursor(cursor)
+        stmt = stmt.where(
+            or_(
+                Submission.updated_at < ts,
+                and_(Submission.updated_at == ts, Submission.id < sid),
+            )
+        )
+    stmt = stmt.order_by(Submission.updated_at.desc(), Submission.id.desc()).limit(limit + 1)
+    rows = (await db.execute(stmt)).all()
+    has_more = len(rows) > limit
+    page_rows = rows[:limit]
+    next_cursor = (
+        encode_cursor(page_rows[-1][0].updated_at, page_rows[-1][0].id)
+        if has_more and page_rows
+        else None
+    )
+
+    subs = [sub for sub, _ in page_rows]
+    exams = [ex for _, ex in page_rows]
+    summary_map = await _load_submission_summary_map(db, school_id=school_id, subs=subs)
+
+    class_ids = list({ex.class_id for ex in exams})
+    subject_ids = list({ex.subject_id for ex in exams})
+    class_name_by_id: dict[UUID, str] = {}
+    if class_ids:
+        c_rows = (
+            await db.execute(
+                select(SchoolClass.id, SchoolClass.name).where(
+                    SchoolClass.school_id == school_id,
+                    SchoolClass.id.in_(class_ids),
+                )
+            )
+        ).all()
+        class_name_by_id = {cid: cname for cid, cname in c_rows}
+
+    subject_code_by_id: dict[UUID, str] = {}
+    if subject_ids:
+        s_rows = (
+            await db.execute(
+                select(Subject.id, Subject.code).where(
+                    Subject.school_id == school_id,
+                    Subject.id.in_(subject_ids),
+                )
+            )
+        ).all()
+        subject_code_by_id = {sid: scode for sid, scode in s_rows}
+
+    items: list[InboxSubmissionItem] = []
+    for sub, ex in page_rows:
+        sm = summary_map.get(sub.id, {})
+        items.append(
+            InboxSubmissionItem(
+                id=sub.id,
+                submission_id=sub.id,
+                exam_id=sub.exam_id,
+                exam_title=ex.title,
+                subject_code=subject_code_by_id.get(ex.subject_id, ""),
+                class_name=class_name_by_id.get(ex.class_id, ""),
+                exam_roster_id=sub.exam_roster_id,
+                roll_number=sm.get("roll_number", ""),
+                student_display_name=sm.get("student_display_name", ""),
+                attempt_number=sub.attempt_number,
+                revision=sub.revision,
+                state=sub.state,
+                page_count=int(sm.get("page_count", 0)),
+                mapped_answer_count=int(sm.get("mapped_answer_count", 0)),
+                unresolved_answer_count=int(sm.get("unresolved_answer_count", 0)),
+                total_answer_count=int(sm.get("total_answer_count", 0)),
+                total_awarded_marks=sub.total_awarded_marks,
+                etag=sub.etag,
+                updated_at=sub.updated_at,
+            )
+        )
+
+    ai_status_dict = await get_ai_status(
+        db,
+        school_id=school_id,
+        settings=settings or get_settings(),
+    )
+    return InboxResponse(
+        items=items,
+        next_cursor=next_cursor,
+        ai_status=AIStatusResponse(**ai_status_dict),
     )
 
 
@@ -853,7 +1065,8 @@ async def _load_submission_detail(
             )
         )
 
-    base = _to_submission_response(sub)
+    summary_map = await _load_submission_summary_map(db, school_id=sub.school_id, subs=[sub])
+    base = _to_submission_response(sub, summary=summary_map.get(sub.id))
     return SubmissionDetailResponse(
         **base.model_dump(),
         pages=page_responses,

@@ -5,6 +5,7 @@
 
 # Local databases & storage
 *.db
+*.db-*
 *.sqlite*
 local_storage/
 tmp/

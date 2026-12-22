@@ -39,6 +39,7 @@ from backend.app.services.profile_service import (
     generate_grid_template_pdf,
     get_student_profile,
     list_character_samples,
+    list_writing_samples,
     patch_character_sample,
     verify_writing_sample,
 )
@@ -172,6 +173,30 @@ async def patch_character_sample_route(
         payload=payload,
         settings=settings,
         request_id=request_id,
+    )
+
+
+@router.get("/students/{student_id}/writing-samples", response_model=list[WritingSampleResponse])
+async def list_writing_samples_route(
+    student_id: UUID,
+    is_verified: bool | None = Query(default=None),
+    cursor: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    principal: Principal = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+    storage: StorageBackend = Depends(get_storage),
+    settings: Settings = Depends(get_settings),
+) -> list[WritingSampleResponse]:
+    return await list_writing_samples(
+        db,
+        storage,
+        school_id=principal.school_id,
+        teacher=principal.teacher,
+        student_id=student_id,
+        is_verified=is_verified,
+        cursor=cursor,
+        limit=limit,
+        settings=settings,
     )
 
 

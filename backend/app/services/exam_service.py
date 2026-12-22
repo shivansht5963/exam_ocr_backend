@@ -40,6 +40,7 @@ from backend.app.schemas.exams import (
     ExamPublishRequest,
     ExamPublishResponse,
     ExamQuestionCreateRequest,
+    ExamQuestionDeleteResponse,
     ExamQuestionResponse,
     ExamResponse,
     ExamVersionResponse,
@@ -798,6 +799,93 @@ async def add_exam_question(
     return exam.etag, _to_exam_question_response(
         eq,
         choice_group_code=choice_group.group_code if choice_group else None,
+    )
+
+
+async def delete_exam_question(
+    db: AsyncSession,
+    *,
+    school_id: UUID,
+    teacher: Teacher,
+    exam_id: UUID,
+    exam_question_id: UUID,
+    if_match_header: str | None,
+    request_id: str,
+) -> tuple[int, ExamQuestionDeleteResponse]:
+    exam = await _get_exam_with_access(
+        db, school_id=school_id, teacher=teacher, exam_id=exam_id
+    )
+    verify_etag(exam.etag, if_match_header)
+
+    if exam.state != ExamState.DRAFT:
+        raise AppError(
+            409,
+            "EXAM_NOT_DRAFT",
+            f"Cannot delete questions when exam is in state {exam.state.value}.",
+        )
+
+    if exam.current_version_id is None:
+        raise AppError(409, "EXAM_VERSION_MISSING", "Draft exam version not found.")
+
+    eq = await db.scalar(
+        select(ExamQuestion).where(
+            ExamQuestion.school_id == school_id,
+            ExamQuestion.exam_version_id == exam.current_version_id,
+            ExamQuestion.id == exam_question_id,
+        )
+    )
+    if eq is None:
+        raise AppError(404, "EXAM_QUESTION_NOT_FOUND", "Exam question not found.")
+
+    cg_id = eq.choice_group_id
+    deleted_label = eq.label
+    await db.delete(eq)
+    await db.flush()
+
+    if cg_id is not None:
+        remaining = int(
+            (
+                await db.scalar(
+                    select(func.count(ExamQuestion.id)).where(
+                        ExamQuestion.school_id == school_id,
+                        ExamQuestion.choice_group_id == cg_id,
+                    )
+                )
+            )
+            or 0
+        )
+        cg = await db.scalar(
+            select(ChoiceGroup).where(
+                ChoiceGroup.school_id == school_id,
+                ChoiceGroup.id == cg_id,
+            )
+        )
+        if cg is not None:
+            if remaining <= 0:
+                await db.delete(cg)
+            else:
+                cg.total_options = remaining
+
+    exam.etag += 1
+    exam.updated_at = datetime.now(timezone.utc)
+
+    await write_audit_log(
+        db,
+        school_id=school_id,
+        actor_type="TEACHER",
+        actor_id=teacher.id,
+        action="EXAM_QUESTION_DELETE",
+        resource_type="exam_questions",
+        resource_id=exam_question_id,
+        revision=None,
+        request_id=request_id,
+        metadata={"exam_id": str(exam.id), "label": deleted_label, "etag": exam.etag},
+    )
+    await db.commit()
+    return exam.etag, ExamQuestionDeleteResponse(
+        deleted_exam_question_id=exam_question_id,
+        exam_id=exam.id,
+        etag=exam.etag,
     )
 
 

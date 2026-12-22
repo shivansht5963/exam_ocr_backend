@@ -182,13 +182,17 @@ async def _run_worker_until_idle(
 ) -> int:
     import anyio
 
+    from worker.worker_kaggle import ALL_WORKER_SKILLS
+
     transport = _AsyncClientBridgeTransport(client)
     sync_client = httpx.Client(transport=transport, base_url="http://testserver")
     runner = KaggleWorkerRunner(
         backend_url="http://testserver",
         worker_id="test-m4-m5-worker",
         worker_token=worker_token,
+        skills=list(ALL_WORKER_SKILLS),
         use_gpu=False,
+        allow_fake_engine=True,
         http_client=sync_client,
     )
 

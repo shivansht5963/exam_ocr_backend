@@ -8,6 +8,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from backend.app.schemas.jobs import AIStatusResponse
 from shared.schemas import (
     AttendanceStatus,
     CaptureMode,
@@ -46,6 +47,12 @@ class SubmissionResponse(BaseModel):
     etag: int
     created_at: datetime
     updated_at: datetime
+    roll_number: str | None = None
+    student_display_name: str | None = None
+    page_count: int | None = None
+    mapped_answer_count: int | None = None
+    unresolved_answer_count: int | None = None
+    total_answer_count: int | None = None
 
 
 class SubmissionPagesAttachRequest(BaseModel):
@@ -242,6 +249,8 @@ class ExamRosterResponse(BaseModel):
     enrolment_id: UUID
     student_id: UUID
     roll_number: str
+    display_name: str | None = None
+    school_record_id: str | None = None
     attendance_status: AttendanceStatus
     exclusion_reason: str | None = None
     updated_by_teacher_id: UUID | None = None
@@ -285,3 +294,31 @@ class ResultReleaseResponse(BaseModel):
     reopen_reason: str | None = None
     released_at: datetime
     items: list[ReleaseItemResponse] = Field(default_factory=list)
+
+
+class InboxSubmissionItem(BaseModel):
+    id: UUID
+    submission_id: UUID
+    exam_id: UUID
+    exam_title: str
+    subject_code: str
+    class_name: str
+    exam_roster_id: UUID
+    roll_number: str
+    student_display_name: str
+    attempt_number: int
+    revision: int
+    state: SubmissionState
+    page_count: int
+    mapped_answer_count: int
+    unresolved_answer_count: int
+    total_answer_count: int
+    total_awarded_marks: DecimalMark | None = None
+    etag: int
+    updated_at: datetime
+
+
+class InboxResponse(BaseModel):
+    items: list[InboxSubmissionItem]
+    next_cursor: str | None = None
+    ai_status: AIStatusResponse
