@@ -784,7 +784,16 @@ async def submit_job_result(
 
     handler = _RESULT_HANDLERS.get(job.kind)
     if handler is not None:
-        await handler(session, job, req.output, store)
+        had_prev_settings = "settings" in session.info
+        prev_settings = session.info.get("settings")
+        session.info["settings"] = cfg
+        try:
+            await handler(session, job, req.output, store)
+        finally:
+            if had_prev_settings:
+                session.info["settings"] = prev_settings
+            else:
+                session.info.pop("settings", None)
 
     job.status = JobStatus.SUCCEEDED
     job.completed_at = now
