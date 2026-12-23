@@ -564,3 +564,26 @@ def test_kaggle_worker_metadata_is_valid_and_distinct() -> None:
     if ml_lite_meta_path.is_file():
         ml_lite_meta = json.loads(ml_lite_meta_path.read_text(encoding="utf-8"))
         assert ml_lite_meta["id"] != report.kernel_id
+
+
+@pytest.mark.parametrize("first_task", ["printed", "text"])
+def test_cold_start_disables_handwriting_adapter_before_base_inference(first_task, monkeypatch):
+    model = _MockContextPeftModel()
+    manager = ModelManager()
+
+    def load():
+        manager._model = model
+        return model, None
+
+    def generate(**kwargs):
+        model.observed_during_inference.append(model.adapter_enabled)
+        return '{"ok":true}'
+
+    monkeypatch.setattr(manager, "ensure_loaded", load)
+    monkeypatch.setattr(model, "generate_text", generate, raising=False)
+    if first_task == "printed":
+        manager.transcribe_printed_scan(Image.new("RGB", (400, 400)))
+    else:
+        manager.run_text_json("Return JSON")
+    assert model.observed_during_inference == [False]
+    assert model.adapter_enabled is True

@@ -371,6 +371,8 @@ class ModelManager:
 
         effective_prompt = prompt or PRINTED_SCAN_OCR_PROMPT
         with self._lock:
+            if self._infer_fn is None:
+                self.ensure_loaded()
             with adapter_disabled(self._model):
                 text = self._generate(image=vlm_img, prompt=effective_prompt)
 
@@ -399,6 +401,8 @@ class ModelManager:
         current_prompt = prompt
         for attempt in range(2):
             with self._lock:
+                if self._infer_fn is None:
+                    self.ensure_loaded()
                 with adapter_disabled(self._model):
                     raw_text = self._generate(
                         image=None,
