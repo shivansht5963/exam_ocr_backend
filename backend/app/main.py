@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from uuid import uuid4
@@ -34,9 +35,16 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
 
         await run_startup_migrations_and_seed(engine, cfg)
         app.state.schema_ready = True
+        archive = None
+        if cfg.STORAGE_BACKEND == "kaggle":
+            from backend.app.services.kaggle_storage import archive_loop
+            archive = asyncio.create_task(archive_loop(cfg))
         try:
             yield
         finally:
+            if archive is not None:
+                archive.cancel()
+                await asyncio.gather(archive, return_exceptions=True)
             await engine.dispose()
 
     app = FastAPI(

@@ -385,6 +385,9 @@ class KaggleDatasetStorageHelper:
 def get_storage_backend(settings: Settings | None = None) -> StorageBackend:
     """Instantiate configured StorageBackend (local disk or S3)."""
     cfg = settings or get_settings()
+    if cfg.STORAGE_BACKEND.strip().lower() == "kaggle":
+        from backend.app.services.kaggle_storage import KaggleStorage
+        return KaggleStorage(cfg)
     if cfg.STORAGE_BACKEND.strip().lower() == "s3":
         return S3StorageBackend(
             bucket=cfg.S3_BUCKET,
@@ -622,7 +625,7 @@ async def verify_and_seal_image_upload(
 
     ext = ALLOWED_MIME_EXTENSIONS[media.mime_type]
     final_key = f"final/{media.school_id}/{media.purpose.value}/{media.id}.{ext}"
-    storage.copy_object(media.staging_key, final_key, content_type=media.mime_type)
+    storage.put_bytes(final_key, raw_bytes, content_type=media.mime_type)
     storage.delete_object(media.staging_key)
 
     now = datetime.now(timezone.utc)

@@ -1,4 +1,4 @@
-"""All 39 normalized ORM models for the Exam Management Backend."""
+"""Normalized ORM models for the Exam Management Backend."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Integer,
+    LargeBinary,
     Numeric,
     String,
     Text,
@@ -286,6 +287,16 @@ class Consent(SchoolOwnedMixin, Base):
 # ---------------------------------------------------------------------------
 # 2. Media & Verification (1 table)
 # ---------------------------------------------------------------------------
+
+
+class MediaBlob(SchoolOwnedMixin, Base):
+    """Postgres staging and private Kaggle object index. Keys never leave the database."""
+    __tablename__ = "media_blobs"
+    object_key: Mapped[str] = mapped_column(String(512), unique=True)
+    encryption_key: Mapped[bytes] = mapped_column(LargeBinary)
+    ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary)
+    dataset: Mapped[str | None] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class MediaObject(SchoolOwnedMixin, Base):

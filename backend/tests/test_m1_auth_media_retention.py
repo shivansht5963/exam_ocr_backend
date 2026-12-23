@@ -88,10 +88,10 @@ async def test_health_and_request_id(client: httpx.AsyncClient):
     assert body["flags"] == {"question_banks": True, "handwriting_profiles": True}
 
 
-def test_schema_has_39_tables_composite_uniques_and_alembic_upgrade(tmp_path: Path):
-    assert len(Base.metadata.tables) == 39
+def test_schema_has_40_tables_composite_uniques_and_alembic_upgrade(tmp_path: Path):
+    assert len(Base.metadata.tables) == 40
 
-    # Verify all 38 school-owned tables declare UniqueConstraint("school_id", "id")
+    # Verify all 39 school-owned tables declare UniqueConstraint("school_id", "id")
     for table_name, table in Base.metadata.tables.items():
         if table_name == "schools":
             continue
@@ -128,7 +128,7 @@ def test_schema_has_39_tables_composite_uniques_and_alembic_upgrade(tmp_path: Pa
     inspector = inspect(sync_engine)
     tables = set(inspector.get_table_names())
     sync_engine.dispose()
-    assert len(tables - {"alembic_version"}) == 39
+    assert len(tables - {"alembic_version"}) == 40
 
 
 async def test_startup_seed_is_idempotent(app_instance, test_settings: Settings, db_session: AsyncSession):

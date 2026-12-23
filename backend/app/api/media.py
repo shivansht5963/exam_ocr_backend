@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import mimetypes
+from asyncio import to_thread
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, Request, Response, status
@@ -288,7 +289,7 @@ async def local_storage_put(
         raise AppError(403, "INVALID_STORAGE_OP", "Token is not valid for PUT.")
 
     key = str(payload["key"])
-    target = storage.resolve_safe(key)
+    storage.resolve_safe(key)
 
     expected_ct = str(payload.get("content_type") or "").strip().lower()
     header_ct = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
@@ -308,8 +309,7 @@ async def local_storage_put(
             raise AppError(413, "PAYLOAD_TOO_LARGE", "Upload exceeds signed max_bytes.")
         buf.extend(chunk)
 
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(bytes(buf))
+    await to_thread(storage.put_bytes, key, bytes(buf), expected_ct)
     return Response(status_code=status.HTTP_200_OK)
 
 
@@ -318,7 +318,7 @@ async def local_storage_get(
     token: str,
     storage: StorageBackend = Depends(get_storage),
     settings: Settings = Depends(get_settings),
-) -> StreamingResponse:
+) -> Response:
     """Signed local download endpoint (exempt from teacher Bearer auth)."""
     if not isinstance(storage, LocalObjectStorageBackend):
         raise AppError(404, "NOT_FOUND", "Local storage endpoint is disabled.")
@@ -329,11 +329,14 @@ async def local_storage_get(
 
     key = str(payload["key"])
     target = storage.resolve_safe(key)
-    if not target.is_file():
+    if not await to_thread(storage.exists, key):
         raise AppError(404, "STORAGE_OBJECT_NOT_FOUND", "Stored object not found.")
 
     guessed_type, _ = mimetypes.guess_type(target.name)
     media_type = guessed_type or "application/octet-stream"
+    if storage.bucket_name == "kaggle":
+        data = await to_thread(storage.get_bytes, key)
+        return Response(content=data, media_type=media_type, headers={"Cache-Control": "private, no-store"})
     return StreamingResponse(
         storage.iter_chunks(key, chunk_size=STREAM_CHUNK_BYTES),
         media_type=media_type,
