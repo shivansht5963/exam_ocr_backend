@@ -1,5 +1,40 @@
 # ML Lite — Exam Management Backend, Shared Validator & Kaggle Worker
 
+## Railway production
+
+The [Folio web app](https://folio-web-production-74e63682.up.railway.app) proxies
+`/v1` to the [Railway API](https://folio-api-production-7aed2c0c.up.railway.app/v1/health).
+Use the repository root and `railway.json` for GitHub-based deployments. The initial
+deployment uses the official Python image and a checksum-verified GitHub tarball.
+It stays pinned until its startup command is updated or the Railway GitHub integration
+is connected and the custom start command is cleared.
+
+- Use Railway Postgres via `DATABASE_URL=${{Postgres.DATABASE_URL}}`, port 8000,
+  `ENVIRONMENT=production`, and `STORAGE_BACKEND=kaggle`.
+- Set separate random values for `JWT_SECRET`, `STORAGE_SIGNING_SECRET` and
+  `WORKER_TOKEN` (at least 32 characters each) plus unique initial passwords
+  `SEED_ADMIN_PASSWORD` and `SEED_TEACHER_PASSWORD`. The seed logins are
+  `admin@demo.school` and `teacher@demo.school`. Changing seed values after
+  initialization does not change existing passwords or worker registrations.
+- Give only the API service a private Kaggle token in `KAGGLE_API_TOKEN`.
+  In the private [worker notebook](https://www.kaggle.com/code/shivanshtiwari907/ml-lite-exam-worker),
+  attach Kaggle Secrets named `BACKEND_URL` (the HTTPS API origin, without /v1)
+  and `WORKER_TOKEN` (matching Railway). Enable `KAGGLE_LAUNCH_ENABLED=true`
+  on the API after both secrets are attached. Keep every credential out of Git.
+- Submit scans, then choose **Inbox → Start Processing**. One authenticated
+  request launches the school's queue. Check worker heartbeat and pending count.
+  The worker requests a T4, exits after three idle minutes, and has a two-hour
+  session cap. Manual grading remains available.
+- Staged uploads and independent encryption keys live in PostgreSQL. The API
+  batches sealed uploads older than three minutes into separate private Kaggle
+  datasets. It keeps the PostgreSQL buffer until Kaggle lists the archived file.
+  Retain database backups including the keys. Deletion drops the per-file key,
+  leaving opaque ciphertext in the immutable dataset. Monitor database capacity
+  and archive errors if Kaggle is unavailable. Training data is kept separate.
+- Check `/v1/health` for schema readiness. This does not test Kaggle credentials
+  or GPU availability. Avoid proxy access logs containing signed URLs.
+
+
 A lightweight, **$0 free-tier** FastAPI + PostgreSQL/SQLite backend, pure-Decimal rubric validator, and Kaggle GPU (`Qwen3-VL-8B` + LoRA) / CPU pull-worker platform for teacher-led handwritten exam grading.
 
 ## Repository Layout
@@ -12,9 +47,9 @@ ml_lite_backend/
 │   │   ├── core/           # Security (Argon2id/HS256/HMAC), concurrency (ETag/If-Match), feature flags, privacy-safe log redactor
 │   │   ├── db/             # 39 normalized ORM models, Alembic migrations, advisory-locked startup seed
 │   │   ├── schemas/        # Pydantic v2 request/response contracts
-│   │   └── services/       # Storage (Local + S3 B2/R2), ReportLab print PDFs, lease queue, Groq bridge, grading, exports
+│   │   └── services/       # Storage (Kaggle, local, S3), ReportLab print PDFs, lease queue, Groq bridge, grading, exports
 │   ├── tests/              # Offline API/DB/T01-T08 + M6/M7 integration suite
-│   ├── Dockerfile          # Slim Python 3.10 Render container
+│   ├── Dockerfile          # Python 3.12 Railway container
 │   ├── requirements.txt
 │   └── .env.example
 ├── shared/                 # Pure-Python contracts & anti-leak Decimal rubric validator
@@ -90,11 +125,3 @@ To run the headless CPU worker locally against a running backend:
 ```powershell
 python -m worker.worker_kaggle --backend-url http://127.0.0.1:8000 --worker-token dev-worker-token-local --once
 ```
-
-## Production Deployment (Render + Neon + Backblaze B2 / Cloudflare R2)
-
-`render.yaml` and `backend/Dockerfile` target Render Free Web Service (`<= 150 MB` RAM):
-1. Provision a Neon Free PostgreSQL database and set `DATABASE_URL=postgresql+asyncpg://...`.
-2. Provision a private Backblaze B2 or Cloudflare R2 bucket and set `STORAGE_BACKEND=s3`, `S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT_URL`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`.
-3. Optionally enable Groq text AI with `CLOUD_AI_ENABLED=true` and `GROQ_API_KEY`.
-4. Deploy via `render.yaml`; startup automatically acquires a PostgreSQL advisory lock (`72839104`), runs `alembic upgrade head`, and seeds initial data idempotently.

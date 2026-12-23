@@ -38,7 +38,7 @@ jobs:
 
       - name: Validate Kaggle worker metadata & notebook offline
         run: |
-          python -m worker.kaggle_sync --validate
+          python worker/kaggle_sync.py --validate
 
       - name: Build lightweight backend Docker image
         run: |
@@ -61,16 +61,16 @@ jobs:
       - name: Install Kaggle CLI & pydantic
         run: |
           python -m pip install --upgrade pip
-          pip install kaggle pydantic
+          pip install kaggle==2.2.6
 
       - name: Verify Kaggle metadata & authenticated dataset access
         env:
           KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
           KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
         run: |
-          python -m worker.kaggle_sync --validate
+          python worker/kaggle_sync.py --validate
           if [ -n "${KAGGLE_USERNAME:-}" ] && [ -n "${KAGGLE_KEY:-}" ]; then
-            python -m worker.kaggle_sync --check-datasets
+            python worker/kaggle_sync.py --check-datasets
           else
             echo "KAGGLE_USERNAME / KAGGLE_KEY secrets not configured; skipped remote Kaggle API check."
           fi
