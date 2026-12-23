@@ -5,6 +5,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -65,6 +66,27 @@ class Settings(BaseSettings):
 
     # Database
     DATABASE_URL: str = "sqlite+aiosqlite:///./local_exam.db"
+
+    @field_validator("DATABASE_URL")
+    @classmethod
+    def async_database_url(cls, value: str) -> str:
+        for prefix in ("postgresql://", "postgres://"):
+            if value.startswith(prefix):
+                return "postgresql+asyncpg://" + value[len(prefix):]
+        return value
+
+    def check_production(self) -> None:
+        if self.ENVIRONMENT.lower() not in {"production", "prod"}:
+            return
+        if not self.DATABASE_URL.startswith("postgresql+asyncpg://"):
+            raise RuntimeError("Production requires PostgreSQL")
+        for name in ("JWT_SECRET", "WORKER_TOKEN", "STORAGE_SIGNING_SECRET",
+                     "SEED_ADMIN_PASSWORD", "SEED_TEACHER_PASSWORD"):
+            value = getattr(self, name)
+            if value == Settings.model_fields[name].default or len(value) < (12 if name.startswith("SEED_") else 32):
+                raise RuntimeError(f"Set a strong, unique production value for {name}")
+        if self.STORAGE_BACKEND not in ("kaggle", "s3"):
+            raise RuntimeError("Configure persistent storage for production")
 
     # Object storage
     STORAGE_BACKEND: str = "local"  # "local" | "s3"

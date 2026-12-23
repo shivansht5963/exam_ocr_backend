@@ -211,6 +211,7 @@ async def run_startup_migrations_and_seed(
                 async with session_maker() as session:
                     await seed_initial_data(session, cfg)
             finally:
+                await conn.rollback()  # A failed migration must not mask the original error.
                 await conn.execute(text(f"SELECT pg_advisory_unlock({_PG_ADVISORY_LOCK_ID})"))
                 await conn.commit()
         return

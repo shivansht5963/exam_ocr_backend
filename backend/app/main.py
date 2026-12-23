@@ -24,6 +24,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         cfg = settings_override or get_settings()
+        cfg.check_production()
         engine = create_db_engine(cfg.DATABASE_URL)
         session_maker = create_session_maker(engine)
         app.state.settings = cfg
