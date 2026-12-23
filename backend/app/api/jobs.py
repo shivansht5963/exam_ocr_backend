@@ -102,3 +102,16 @@ async def retry_failed_job(
         max_attempts=job.max_attempts,
         available_at=job.available_at,
     )
+
+
+@router.post("/ai/start", status_code=202)
+async def start_processing(
+    principal: Principal = Depends(get_current_principal),
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    request_id: str = Depends(get_request_id),
+) -> dict[str, str]:
+    """Start a GPU worker for the authenticated school's pending jobs."""
+    from backend.app.services.kaggle_launch import start
+
+    return {"message": await start(db, principal, settings, request_id)}

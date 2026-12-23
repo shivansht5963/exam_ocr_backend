@@ -208,6 +208,7 @@ class ModelManager:
             return None
         candidate_paths = [
             Path(self.adapter_id),
+            *[p.parent for p in Path("/kaggle/input").glob("**/exam-ocr-8b-model/**/adapter_config.json")],
             Path("/kaggle/input/exam-ocr-8b-model"),
             Path(r"c:\Users\Shivansh\OneDrive\Desktop\ml_lite\models\exam-ocr-8b-model"),
         ]

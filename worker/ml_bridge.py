@@ -35,6 +35,7 @@ STANDALONE_HANDWRITING_OCR_PROMPT: str = (
 )
 
 DEFAULT_CANDIDATE_PATHS: tuple[Path, ...] = (
+    Path(__file__).resolve().parents[2] / "ML_exam_lite",
     Path(r"c:\Users\Shivansh\OneDrive\Desktop\ml_lite"),
     Path("/kaggle/working/ML_exam_lite"),
 )

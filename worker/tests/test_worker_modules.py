@@ -207,8 +207,10 @@ def test_handwriting_keeps_adapter_enabled_and_retries_once_on_empty_or_repetiti
 
 def test_header_mask_ratio_defaults_to_zero_and_preserves_top_ink() -> None:
     assert DEFAULT_HEADER_MASK_RATIO == 0.0
-    ml_dir = resolve_ml_lite_path()
-    assert (ml_dir / "preprocess.py").is_file()
+    # CI also exercises the standalone fallback without a sibling ML checkout.
+    import os
+    if os.getenv("ML_LITE_PATH"):
+        assert (resolve_ml_lite_path() / "preprocess.py").is_file()
 
     # Draw dark writing right in the top 5% header region
     arr = np.full((600, 500, 3), 255, dtype=np.uint8)

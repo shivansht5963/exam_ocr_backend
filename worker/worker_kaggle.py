@@ -596,9 +596,10 @@ class KaggleWorkerRunner:
 
         return True
 
-    def run_forever(self, *, max_iterations: int | None = None) -> None:
+    def run_forever(self, *, max_iterations: int | None = None, idle_seconds: float = 0) -> None:
         """Continuously poll for jobs with adaptive backoff until stopped."""
         iterations = 0
+        last_activity = time.monotonic()
         while not self._stop_event.is_set():
             if max_iterations is not None and iterations >= max_iterations:
                 break
@@ -610,9 +611,13 @@ class KaggleWorkerRunner:
                 logger.warning("Claim/poll loop error: %s", type(exc).__name__)
 
             if claimed:
+                last_activity = time.monotonic()
                 self._backoff_idx = 0
                 continue
 
+            if idle_seconds > 0 and time.monotonic() - last_activity >= idle_seconds:
+                logger.info("Idle limit reached, releasing compute.")
+                break
             delay = self.idle_backoff_seconds[
                 min(self._backoff_idx, len(self.idle_backoff_seconds) - 1)
             ]
@@ -683,6 +688,7 @@ def main() -> None:
         default=os.environ.get("WORKER_TOKEN", "dev-worker-token-local"),
     )
     parser.add_argument("--gpu", action="store_true", help="Enable Qwen3-VL GPU inference.")
+    parser.add_argument("--idle-seconds", type=float, default=0, help="Exit after this long without work.")
     parser.add_argument("--once", action="store_true", help="Run one claim cycle and exit.")
     args = parser.parse_args()
 
@@ -707,7 +713,7 @@ def main() -> None:
         if args.once:
             runner.run_once()
         else:
-            runner.run_forever()
+            runner.run_forever(idle_seconds=args.idle_seconds)
     finally:
         runner.close()
 

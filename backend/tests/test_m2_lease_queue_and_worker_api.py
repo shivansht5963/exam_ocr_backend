@@ -1022,3 +1022,23 @@ async def test_worker_urls_lease_expired_max_attempts_and_cancel_entity(
     db_session.expire_all()
     j_after = await db_session.scalar(select(AIJob).where(AIJob.id == j_active_id))
     assert j_after is not None and j_after.status == JobStatus.CANCELLED
+
+
+async def test_start_processing_reserves_one_run(client, teacher_auth, db_session, test_settings, monkeypatch):
+    from backend.app.services import kaggle_launch
+
+    calls = []
+    monkeypatch.setattr(kaggle_launch, "launch", lambda rev: calls.append(rev) or "Started")
+    headers = auth_headers(teacher_auth["access_token"])
+    route = "/v1/ai/start"
+    assert (await client.post(route)).status_code == 401
+    assert (await client.post(route, headers=headers)).status_code == 503
+    test_settings.KAGGLE_LAUNCH_ENABLED = True
+    assert (await client.post(route, headers=headers)).status_code == 409
+    await enqueue_job(db_session, school_id=await db_session.scalar(select(School.id)),
+        kind=TaskKind.OCR_HANDWRITING, target_queue=TargetQueue.KAGGLE_GPU,
+        idempotency_key=str(uuid4()), target_entity_type="answers",
+        target_entity_id=uuid4(), commit=True)
+    assert (await client.post(route, headers=headers)).json()["message"] == "Started"
+    assert (await client.post(route, headers=headers)).json()["message"] == kaggle_launch.PENDING
+    assert len(calls) == 1

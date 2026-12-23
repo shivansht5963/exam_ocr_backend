@@ -18,6 +18,7 @@ RUN pip install --upgrade pip && \
 
 COPY shared /app/shared
 COPY backend /app/backend
+COPY worker/kaggle /app/worker/kaggle
 
 RUN useradd --create-home --shell /bin/bash appuser && \
     mkdir -p /app/local_storage && \

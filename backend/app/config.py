@@ -109,6 +109,8 @@ class Settings(BaseSettings):
 
     WORKER_TOKEN: str = "dev-worker-token-local"
     WORKER_TOKEN_HASH: str = ""
+    KAGGLE_LAUNCH_ENABLED: bool = False
+    RAILWAY_GIT_COMMIT_SHA: str = ""
 
     # Seed defaults
     SEED_ADMIN_PASSWORD: str = "AdminDemo!2026"
