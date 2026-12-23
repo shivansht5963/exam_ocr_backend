@@ -545,7 +545,8 @@ async def test_t05_t06_groq_anonymized_grading_anti_leak_validator_fallback_and_
                     assert forbidden not in raw_dump
                 assert "demo public school" not in raw_dump
                 assert "alice" not in raw_dump
-                assert roster.roll_number.lower() not in raw_dump
+                # The expected, random answer UUID may itself contain the digits "101".
+                assert roster.roll_number.lower() not in raw_dump.replace(q1_id.lower(), "")
 
                 if mock_mode["kind"] == "rate_limit":
                     return httpx.Response(429, json={"error": "rate_limited"})
