@@ -1816,6 +1816,7 @@ async def _handle_map_submission_pages_result(
                     ordered_pages.append(page_by_id[sp.page_id])
             first_page = ordered_pages[0]
             ocr_payload = {
+                "question_label": eq.label,
                 "submission_id": str(sub.id),
                 "submission_revision": sub.revision,
                 "answer_id": str(ans.id),

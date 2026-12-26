@@ -52,6 +52,7 @@ from worker.cpu_verifier import (
 )
 from worker.ml_bridge import PREPROCESSING_VERSION, PROMPT_VERSION
 from worker.model_manager import ModelManager
+from worker.page_reads import PageReads
 
 logger = logging.getLogger("worker.kaggle")
 
@@ -224,6 +225,7 @@ class KaggleWorkerRunner:
             if skills is not None
             else (list(ALL_WORKER_SKILLS) if self.use_gpu else list(CPU_ONLY_SKILLS))
         )
+        self._page_reads = PageReads()
         self.model_manager = model_manager or (ModelManager.from_env() if self.use_gpu else None)
         self.fake_vlm = fake_vlm if fake_vlm is not None else (FakeVlmEngine() if self.allow_fake_engine else None)
         self.heartbeat_interval_seconds = float(heartbeat_interval_seconds)
@@ -237,6 +239,7 @@ class KaggleWorkerRunner:
 
     def close(self) -> None:
         self._stop_event.set()
+        self._page_reads.entries.clear()
         if self._owns_client:
             self._client.close()
 
@@ -428,19 +431,27 @@ class KaggleWorkerRunner:
             )
 
         if kind == TaskKind.MAP_SUBMISSION_PAGES:
+            reads = []
+
             def _page_ocr(img_path: Path, page: dict[str, Any]) -> str:
                 if self.use_gpu and self.model_manager is not None:
-                    return self.model_manager.transcribe_handwriting(img_path).raw_text
+                    result = self.model_manager.transcribe_handwriting(img_path)
+                    if len(job.payload.get("pages", [])) == 1 and job.payload.get("submission_revision"):
+                        reads.append((_sha256_file(img_path), result))
+                    return result.raw_text
                 if self.allow_fake_engine and self.fake_vlm is not None:
                     return self.fake_vlm.ocr_handwriting(img_path, page)
                 return ""
 
-            return handle_map_submission_pages(
+            mapping = handle_map_submission_pages(
                 job,
                 work_dir=work_dir,
                 download_fn=self.download_signed,
                 page_ocr_fn=_page_ocr,
             )
+            if len(reads) == 1:
+                self._page_reads.remember(job, *reads[0], mapping)
+            return mapping
 
         if kind == TaskKind.SLICE_CAPTURE_GRID:
             return handle_slice_capture_grid(
@@ -486,11 +497,14 @@ class KaggleWorkerRunner:
         payload = job.payload
         spans = payload.get("spans") or []
         crop_paths: list[Path] = []
+        reused = None
 
         if spans:
             for idx, (span, url) in enumerate(zip(spans, _span_urls(job), strict=True)):
                 raw_page = work_dir / f"span_page_{idx}.png"
                 self.download_signed(url, raw_page)
+                if len(spans) == 1 and self._page_reads.entries:
+                    reused = self._page_reads.take(job, _sha256_file(raw_page))
                 nb = span.get("norm_bbox")
                 if nb:
                     crop_path = work_dir / f"span_crop_{idx}.png"
@@ -521,7 +535,7 @@ class KaggleWorkerRunner:
 
         for cpath in crop_paths:
             digest_hasher.update(_sha256_file(cpath).encode("utf-8"))
-            res = self.model_manager.transcribe_handwriting(cpath)
+            res = reused or self.model_manager.transcribe_handwriting(cpath)
             texts.append(res.raw_text)
             warnings.extend(res.warnings)
             total_ms += res.duration_ms
@@ -534,7 +548,7 @@ class KaggleWorkerRunner:
             answer_id=UUID(str(payload["answer_id"])) if payload.get("answer_id") else None,
             text_revision=int(payload["text_revision"]) if payload.get("text_revision") is not None else None,
             crop_digest=digest_hasher.hexdigest(),
-            engine="vlm_lora" if self.model_manager.adapter_id else "vlm_base",
+            engine="vlm_page_segment" if reused else ("vlm_lora" if self.model_manager.adapter_id else "vlm_base"),
             model_revision=getattr(self.model_manager, "model_revision", self.model_manager.base_model_id),
             adapter_revision=getattr(self.model_manager, "adapter_revision", self.model_manager.adapter_id),
             preprocessing_version=PREPROCESSING_VERSION,
@@ -641,6 +655,8 @@ class KaggleWorkerRunner:
                 min(self._backoff_idx, len(self.idle_backoff_seconds) - 1)
             ]
             self._backoff_idx = min(self._backoff_idx + 1, len(self.idle_backoff_seconds) - 1)
+            if idle_seconds > 0:
+                delay = min(delay, 5.0, max(0, last_activity + idle_seconds - time.monotonic()))
             self._stop_event.wait(delay)
 
 
