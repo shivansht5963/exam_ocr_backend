@@ -830,3 +830,90 @@ async def test_shared_question_patch_isolation_pagination_and_worker_layout_comp
     assert frozen_e1_q.prompt_text == "Original shared prompt"
     assert updated_e2_q.prompt_text == "Updated draft prompt only"
 
+
+
+async def test_printed_bank_pages_round_trip_through_scanner(client, teacher_auth):
+    """Use actual published pages, including the continuation, to test scan geometry."""
+    import os
+    import cv2
+    import numpy as np
+    import pypdfium2 as pdfium
+    from worker.pdf_and_template import align_printed_template
+
+    token = teacher_auth["access_token"]
+    headers = auth_headers(token)
+    cls, subject = await _get_teacher_class_and_subject(client, token)
+    title = "Computer Science  /  Data Structures"
+    samples = [
+        ("What is a queue? Give one example from everyday life.", 2,
+         "A queue serves the first item added first, as in a line at a ticket counter.",
+         ["First in, first out", "A valid real-world example"]),
+        ("Name the two main operations on a stack. Explain what each operation does.", 2,
+         "Push adds an item to the top. Pop removes the top item.",
+         ["Push and its effect", "Pop and its effect"]),
+        ("A queue contains 4, 7 and 9, with 4 at the front. Remove one item, add 12 and remove one more. Show the queue after each operation.", 3,
+         "After the first removal [7, 9]. After adding 12 [7, 9, 12]. After removing 7 [9, 12].",
+         ["First removal", "Insertion at the rear", "Final removal"]),
+        ("A text editor supports Undo. Explain why a stack is suitable. Show how the stack changes when a user types A, B and C, then presses Undo twice.", 4,
+         "The latest action is undone first. The stack grows to [A, B, C], then becomes [A, B] and finally [A].",
+         ["Last in, first out", "Three pushes in order", "First undo", "Second undo"]),
+        ("A school printer receives jobs from rooms 3, 8 and 5 in that order. Design a fair way to handle requests while the printer is busy. Describe how to add a job, start the next job and handle an empty list.", 4,
+         "Use a FIFO queue. Add at the rear and print from the front in order 3, 8, 5. When empty, wait for a new job.",
+         ["Fair order", "Add at rear", "Remove from front", "Handle an empty queue"]),
+    ]
+    bank_resp = await client.post("/v1/question-banks", headers=headers, json={
+        "subject_id": subject, "title": title, "prompts": [s[0] for s in samples],
+    })
+    assert bank_resp.status_code == 201, bank_resp.text
+    bank = bank_resp.json()
+    review = await client.post(f"/v1/question-banks/{bank['id']}/save", headers=headers, json={
+        "questions": [{"question_id": q["question_id"], "max_marks": str(sample[1])}
+                      for q, sample in zip(bank["questions"], samples, strict=True)],
+    })
+    assert review.status_code == 200
+    exam = await _create_draft_exam(client, token, class_id=cls, subject_id=subject, title=title)
+    path = f"/v1/exams/{exam['id']}"
+    imported = await client.post(path + "/import-questions", headers=headers, json={
+        "question_version_ids": [q["question_version_id"] for q in review.json()["questions"]],
+    })
+    assert imported.status_code == 201, imported.text
+    for q, sample in zip(imported.json()["questions"], samples, strict=True):
+        await _set_and_approve_key(client, token, q["source_question_id"], reference_text=sample[2],
+                                   criteria=[{"id": f"c{n}", "description": desc, "max_marks": "1.0"}
+                                             for n, desc in enumerate(sample[3], 1)])
+    published = await client.post(path + "/publish", headers=headers)
+    assert published.status_code == 200, published.text
+    layout = published.json()["exam_version"]["template_layout_json"]
+    assert [b["question_label"] for b in layout["boxes"]] == [f"Q{n}" for n in range(1, 6)]
+    assert layout["boxes"][0]["writing_lines"] < layout["boxes"][-1]["writing_lines"]
+    for variant in ["student", "teacher_key"]:
+        resp = await client.get(path + f"/print?variant={variant}&format=pdf", headers=headers)
+        assert resp.status_code == 200
+        if directory := os.getenv("FOLIO_SAMPLE_DIR"):
+            (Path(directory) / f"Folio-{variant}.pdf").write_bytes(resp.content)
+        text = " ".join(" ".join(page.extract_text() for page in PdfReader(io.BytesIO(resp.content)).pages).split())
+        for prompt, _, ref, _ in samples:
+            assert prompt in text
+            assert (ref in text) == (variant == "teacher_key")
+        if variant != "student":
+            continue
+        with pdfium.PdfDocument(resp.content) as pdf:
+            assert len(pdf) == layout["page_count"]
+            for n, page in enumerate(pdf, 1):
+                img = np.array(page.render(scale=2).to_pil().convert("RGB"))
+                h, w = img.shape[:2]
+                boxes = layout["pages"][n-1]["boxes"]
+                for box in boxes or layout["continuation_boxes"]:
+                    rect = box["norm_bbox"]
+                    x, y = int(w * (rect["x"] + 0.5 * rect["w"])), int(h * rect["y"])
+                    col = img[y+5:y+int(h*rect["h"])-4, x, 0]
+                    assert np.count_nonzero((col[:-1] > 245) & (col[1:] <= 245)) == box["writing_lines"]
+                transform = cv2.getPerspectiveTransform(
+                    np.float32([[0, 0], [w, 0], [w, h], [0, h]]),
+                    np.float32([[24, 12], [w-5, 25], [w-20, h-15], [8, h-28]]))
+                tilted = cv2.warpPerspective(img, transform, (w, h), borderValue=(240, 240, 240))
+                for image in [img, tilted]:
+                    scan = align_printed_template(image, layout, page_number=n)
+                    assert scan.aligned, (n, scan.quality_warnings)
+                    assert scan.is_continuation_page == (n == len(pdf))
+                    assert [b["question_label"] for b in scan.mapped_boxes] == [b["question_label"] for b in boxes]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import math
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -16,6 +17,7 @@ from reportlab.lib.utils import simpleSplit
 from reportlab.pdfgen import canvas
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.app.core.errors import AppError
 from backend.app.db.models import MediaObject
 from backend.app.services.storage_service import StorageBackend
 from shared.schemas import (
@@ -28,7 +30,47 @@ from shared.schemas import (
     format_mark,
 )
 
-TEMPLATE_VERSION = "v1"
+TEMPLATE_VERSION = "v2"
+LINE_PITCH = 8 * 72 / 25.4  # 8 mm on an A4 print at actual size
+INK = colors.HexColor("#182B33")
+MUTED = colors.HexColor("#455B61")
+
+
+def _wrap(text: str, font: str, size: float, width: float) -> list[str]:
+    """Wrap ordinary prose and split long identifiers which simpleSplit leaves unbroken."""
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+    lines = []
+    for line in simpleSplit(text, font, size, width):
+        if stringWidth(line, font, size) <= width:
+            lines.append(line)
+            continue
+        chunk, used = "", 0.0
+        for char in line:
+            advance = stringWidth(char, font, size)
+            if used + advance > width:
+                lines.append(chunk)
+                chunk, used = "", 0.0
+            chunk += char
+            used += advance
+        lines.append(chunk)
+    return lines or [""]
+
+
+def _ruled_area(c: canvas.Canvas, left: float, top: float, width: float, rows: int) -> float:
+    """The whole region is an OCR target. Keep printed words and marks outside."""
+    height = LINE_PITCH * rows + 7
+    c.saveState()
+    c.setLineWidth(0.55)
+    c.setStrokeColor(colors.HexColor("#95A2A6"))
+    c.rect(left, top - height, width, height)
+    c.setLineWidth(0.45)
+    c.setStrokeColor(colors.HexColor("#BAC4C7"))
+    for n in range(1, rows + 1):
+        y = top - LINE_PITCH * n
+        c.line(left + 7, y, left + width - 7, y)
+    c.restoreState()
+    return height
+
 
 # Canonical top-left normalized fiducial centers matching worker/pdf_and_template.py
 CANONICAL_FIDUCIALS: dict[str, tuple[float, float]] = {
@@ -162,50 +204,48 @@ def _draw_student_page_header(
         page_number=page_number,
     )
 
-    left_x = 0.095 * page_w
-    right_x = 0.905 * page_w
-    top_y = page_h - (0.068 * page_h)
-
+    left, right = 0.095 * page_w, 0.905 * page_w
+    y = page_h - 49
     c.saveState()
-    # Opaque paper_version + page_number tag (no student PII)
-    tag_text = f"TAG:{paper_version}|P{page_number}"
-    c.setStrokeColor(colors.HexColor("#444444"))
-    c.setLineWidth(0.75)
-    c.rect(right_x - 165, top_y - 16, 165, 22, stroke=1, fill=0)
+    c.setFillColor(MUTED)
     c.setFont("Helvetica-Bold", 8.5)
-    c.setFillColor(colors.black)
-    c.drawRightString(right_x - 6, top_y - 8, tag_text)
-
-    c.setFont("Helvetica-Bold", 13)
-    header_title = (
-        f"{exam_title} - Continuation Sheet" if is_continuation_page else exam_title
-    )
-    c.drawString(left_x, top_y - 2, header_title[:70])
-
+    c.drawString(left, y, "FOLIO    /    " + ("CONTINUATION SHEET" if is_continuation_page else "QUESTION & ANSWER BOOKLET"))
+    c.setFont("Courier", 8)
+    c.drawRightString(right, y, f"TAG:{paper_version}|P{page_number}")
+    c.setFillColor(INK)
+    y -= 26
+    c.setFont("Helvetica-Bold", 17)
+    for line in _wrap(exam_title, "Helvetica-Bold", 17, right - left - 104):
+        c.drawString(left, y, line)
+        y -= 20
+    c.setFont("Helvetica-Bold", 10)
+    c.drawRightString(right, page_h - 74, f"{format_mark(total_marks).removesuffix('.0')} marks")
+    c.setLineWidth(1.1)
+    c.setStrokeColor(INK)
+    c.line(left, y + 10, right, y + 10)
+    y -= 12
+    c.setFont("Helvetica", 9.5)
+    c.setLineWidth(0.6)
+    c.setStrokeColor(MUTED)
+    for label, x, end in [("Candidate code", left, left + 198),
+                           ("Class", left + 218, left + 325), ("Date", left + 345, right)]:
+        c.drawString(x, y, label)
+        c.line(x + c.stringWidth(label, "Helvetica", 9.5) + 7, y - 1, end, y - 1)
+    y -= 19
+    c.setFillColor(MUTED)
     c.setFont("Helvetica", 9)
-    c.setFillColor(colors.HexColor("#333333"))
-    c.drawString(
-        left_x,
-        top_y - 17,
-        f"Paper Version: {paper_version}   |   Page {page_number}   |   "
-        f"Total Marks: {format_mark(total_marks)}   |   Mode: {capture_mode.value}",
-    )
-
-    # Rule separator
-    rule_y = top_y - 26
-    c.setStrokeColor(colors.HexColor("#888888"))
-    c.setLineWidth(0.8)
-    c.line(left_x, rule_y, right_x, rule_y)
-
-    # Footer
-    footer_y = 0.058 * page_h
-    c.setFont("Helvetica", 8)
-    c.setFillColor(colors.HexColor("#555555"))
-    c.drawString(left_x, footer_y, f"{paper_version}  |  Page {page_number}")
-    c.drawRightString(right_x, footer_y, "Write clearly inside designated answer boxes")
+    hint = ("Use one sheet per continued answer. Keep all four corner squares clear."
+            if is_continuation_page else
+            "Keep the corner squares clear. Write on the lines. Use the last sheet for extra working.")
+    c.drawString(left, y, hint)
+    c.line(left, 64, right, 64)
+    c.setFont("Helvetica", 8.5)
+    c.drawString(left, 49, paper_version)
+    c.drawCentredString(page_w / 2, 49, "Write your candidate code on every sheet.")
+    c.setFont("Helvetica-Bold", 9)
+    c.drawRightString(right, 49, f"Page {page_number}")
     c.restoreState()
-
-    return rule_y - 14.0
+    return y - 25
 
 
 def _pt_rect_to_norm_bbox(
@@ -257,6 +297,8 @@ def render_student_paper_pdf(
     continuation_boxes: list[dict[str, Any]] = []
 
     def _start_page(is_cont: bool = False) -> tuple[float, dict[str, Any]]:
+        if page_number > 63:
+            raise AppError(422, "PAPER_TOO_LONG", "Split this paper into shorter exams. Scan markers support 63 pages including the continuation sheet.")
         y = _draw_student_page_header(
             c,
             page_w=page_w,
@@ -280,78 +322,64 @@ def render_student_paper_pdf(
 
     cur_y, cur_page_meta = _start_page(is_cont=False)
 
-    # Render choice group instructions banner if any choice groups exist
-    if choice_groups:
-        c.saveState()
-        c.setFont("Helvetica-Bold", 9)
-        c.setFillColor(colors.HexColor("#222222"))
-        c.drawString(left_x, cur_y, "Section Choice Instructions:")
-        cur_y -= 13
-        c.setFont("Helvetica", 8.5)
-        for cg in choice_groups:
-            line = (
-                f"- Group {cg.group_code} ({cg.title}): "
-                f"Attempt {cg.required_count} of {cg.total_options} questions ({cg.selection_policy})."
-            )
-            for wrapped in simpleSplit(line, "Helvetica", 8.5, content_w):
-                c.drawString(left_x + 8, cur_y, wrapped)
-                cur_y -= 11
+    first_y = cur_y
+
+    def next_page() -> None:
+        nonlocal page_number, cur_y, cur_page_meta
+        c.showPage()
+        page_number += 1
+        cur_y, cur_page_meta = _start_page()
+
+    def write_lines(lines: list[str], font: str, size: float, spacing: float) -> None:
+        nonlocal cur_y
+        for line in lines:
+            if cur_y - spacing < min_y_pt:
+                next_page()
+            c.setFont(font, size)
+            c.setFillColor(INK)
+            c.drawString(left_x, cur_y, line)
+            cur_y -= spacing
+
+    for cg in choice_groups:
+        text = f"{cg.group_code}   {cg.title}   /   Answer {cg.required_count} of {cg.total_options} questions."
+        write_lines(_wrap(text, "Helvetica-Bold", 10, content_w), "Helvetica-Bold", 10, 14)
         cur_y -= 6
-        c.restoreState()
 
     for q in questions:
         marks_str = format_mark(q.max_marks)
-        q_title = f"{q.label}"
-        if q.subpart:
-            q_title = f"{q_title} ({q.subpart})"
-        if q.choice_group_code and q.choice_group_code in group_map:
-            cg = group_map[q.choice_group_code]
-            q_header = (
-                f"{q_title}  [{marks_str} marks | Choice Group {cg.group_code}: "
-                f"attempt {cg.required_count} of {cg.total_options}]"
-            )
-        else:
-            q_header = f"{q_title}  [{marks_str} marks]"
-
-        prompt_lines = simpleSplit(q.prompt_text, "Helvetica", 10, content_w - 8)
-        prompt_block_h = 16.0 + max(1, len(prompt_lines)) * 13.0 + 6.0
-        answer_box_h = max(115.0, min(220.0, 85.0 + float(q.max_marks) * 14.0))
-        needed_h = prompt_block_h + answer_box_h + 16.0
-
-        if cur_y - needed_h < min_y_pt:
-            c.showPage()
-            page_number += 1
-            cur_y, cur_page_meta = _start_page(is_cont=False)
-
-        c.saveState()
-        # Question header & prompt
-        c.setFont("Helvetica-Bold", 10.5)
-        c.setFillColor(colors.black)
-        c.drawString(left_x, cur_y, q_header)
-        cur_y -= 15.0
-
-        c.setFont("Helvetica", 10)
-        for line in prompt_lines:
-            c.drawString(left_x + 4, cur_y, line)
-            cur_y -= 13.0
-        cur_y -= 4.0
-
-        # Answer Box
+        marks = marks_str.removesuffix(".0")
+        label = q.label + (f" ({q.subpart})" if q.subpart else "")
+        cg = group_map.get(q.choice_group_code)
+        if cg:
+            label += f"    /    {cg.group_code}    Choose {cg.required_count} of {cg.total_options}"
+        elif not q.is_required:
+            label += "    /    Optional"
+        headings = _wrap(label, "Helvetica-Bold", 11, content_w - 98)
+        prompt_lines = _wrap(q.prompt_text, "Helvetica", 11, content_w)
+        rows = min(18, max(3, math.ceil(float(q.max_marks) * 1.6) + 1))
+        box_height = LINE_PITCH * rows + 7
+        needed = 15 * (len(headings) + len(prompt_lines)) + 6 + box_height
+        if cur_y - needed < min_y_pt and cur_y < first_y:
+            next_page()
+        c.setFont("Helvetica-Bold", 10)
+        c.setFillColor(MUTED)
+        c.drawRightString(right_x, cur_y, f"{marks} " + ("mark" if q.max_marks == 1 else "marks"))
+        write_lines(headings, "Helvetica-Bold", 11, 15)
+        cur_y -= 2
+        write_lines(prompt_lines, "Helvetica", 11, 15)
+        cur_y -= 4
+        if cur_y - box_height < min_y_pt:
+            next_page()
+            write_lines(_wrap(f"{q.label}  /  Answer continued", "Helvetica-Bold", 11, content_w),
+                        "Helvetica-Bold", 11, 15)
+        answer_box_h = _ruled_area(c, left_x, cur_y, content_w, rows)
         box_y_bottom = cur_y - answer_box_h
-        c.setStrokeColor(colors.HexColor("#222222"))
-        c.setLineWidth(1.0)
-        c.rect(left_x, box_y_bottom, content_w, answer_box_h, stroke=1, fill=0)
-
-        c.setFont("Helvetica", 7.5)
-        c.setFillColor(colors.HexColor("#777777"))
-        c.drawString(left_x + 6, cur_y - 11, f"Answer Area - {q.label}")
-        c.restoreState()
-
         norm_bbox = _pt_rect_to_norm_bbox(
             left_x, box_y_bottom, content_w, answer_box_h, page_w, page_h
         )
         box_entry = {
             "question_label": q.label,
+            "writing_lines": rows,
             "exam_question_id": str(q.exam_question_id),
             "page_number": page_number,
             "span_order": 1,
@@ -363,32 +391,22 @@ def render_student_paper_pdf(
         cur_page_meta["boxes"].append(box_entry)
         all_boxes.append(box_entry)
 
-        cur_y = box_y_bottom - 14.0
+        cur_y = box_y_bottom - 23
 
     # Always render a dedicated labelled Continuation Sheet page with 4 corner fiducials
     c.showPage()
     page_number += 1
     cont_y, cont_page_meta = _start_page(is_cont=True)
 
-    cont_box_top = cont_y - 14.0
-    cont_box_bottom = min_y_pt + 10.0
-    cont_box_h = max(180.0, cont_box_top - cont_box_bottom)
-
-    c.saveState()
-    c.setFont("Helvetica-Bold", 10.5)
-    c.setFillColor(colors.black)
-    c.drawString(
-        left_x,
-        cont_y,
-        "CONTINUATION AREA (Write Question Label Clearly, e.g. 'Q1 continued')",
-    )
-    c.setStrokeColor(colors.HexColor("#222222"))
-    c.setLineWidth(1.0)
-    c.rect(left_x, cont_box_bottom, content_w, cont_box_h, stroke=1, fill=0)
-    c.setFont("Helvetica", 8)
-    c.setFillColor(colors.HexColor("#777777"))
-    c.drawString(left_x + 8, cont_box_top - 14, "Continuation Answer Region")
-    c.restoreState()
+    c.setFont("Helvetica-Bold", 11)
+    c.setFillColor(INK)
+    c.drawString(left_x, cont_y, "CONTINUATION AREA")
+    c.setFont("Helvetica", 10)
+    c.drawString(left_x, cont_y - 17, "Write the question number on the first line, then continue your answer below it.")
+    cont_box_top = cont_y - 29
+    cont_rows = math.floor((cont_box_top - min_y_pt - 7) / LINE_PITCH)
+    cont_box_h = _ruled_area(c, left_x, cont_box_top, content_w, cont_rows)
+    cont_box_bottom = cont_box_top - cont_box_h
 
     cont_norm_bbox = _pt_rect_to_norm_bbox(
         left_x, cont_box_bottom, content_w, cont_box_h, page_w, page_h
@@ -396,6 +414,7 @@ def render_student_paper_pdf(
     cont_entry = {
         "page_number": page_number,
         "label": "CONTINUATION",
+        "writing_lines": cont_rows,
         "norm_bbox": cont_norm_bbox,
     }
     cont_page_meta["continuation_box"] = cont_entry
@@ -448,8 +467,9 @@ def render_teacher_key_pdf(
         c.saveState()
         c.setFont("Helvetica-Bold", 13)
         c.setFillColor(colors.black)
-        c.drawString(left_x, y, f"TEACHER ANSWER KEY SUMMARY - {exam_title[:50]}")
-        y -= 16.0
+        for line in _wrap(f"TEACHER ANSWER KEY SUMMARY - {exam_title}", "Helvetica-Bold", 13, content_w):
+            c.drawString(left_x, y, line)
+            y -= 16.0
         c.setFont("Helvetica", 9.5)
         c.setFillColor(colors.HexColor("#333333"))
         c.drawString(
@@ -481,15 +501,13 @@ def render_teacher_key_pdf(
         c.setFont("Helvetica-Bold", 10)
         c.drawString(left_x, cur_y, "Choice Groups:")
         cur_y -= 14.0
-        c.setFont("Helvetica", 9)
         for cg in choice_groups:
-            _ensure_space(14.0)
-            c.drawString(
-                left_x + 10,
-                cur_y,
-                f"- {cg.group_code} ({cg.title}): attempt {cg.required_count} of {cg.total_options} ({cg.selection_policy})",
-            )
-            cur_y -= 12.0
+            group_text = f"{cg.group_code} ({cg.title})  /  Attempt {cg.required_count} of {cg.total_options} ({cg.selection_policy})"
+            for line in _wrap(group_text, "Helvetica", 9, content_w - 10):
+                _ensure_space(14)
+                c.setFont("Helvetica", 9)
+                c.drawString(left_x + 10, cur_y, line)
+                cur_y -= 12.0
         cur_y -= 6.0
 
     for item in items:
@@ -500,37 +518,39 @@ def render_teacher_key_pdf(
         if item.choice_group_code:
             q_head += f"  [Choice Group: {item.choice_group_code}]"
 
-        prompt_lines = simpleSplit(f"Prompt: {item.prompt_text}", "Helvetica", 9, content_w)
-        ref_lines = simpleSplit(f"Reference Answer: {item.reference_text}", "Helvetica", 9, content_w)
+        prompt_lines = _wrap(f"Prompt: {item.prompt_text}", "Helvetica", 9, content_w)
+        ref_lines = _wrap(f"Reference Answer: {item.reference_text}", "Helvetica", 9, content_w)
         est_h = 20.0 + (len(prompt_lines) + len(ref_lines) + len(item.criteria) + 2) * 12.0
         _ensure_space(min(est_h, 160.0))
 
-        c.saveState()
-        c.setFont("Helvetica-Bold", 10.5)
-        c.setFillColor(colors.black)
-        c.drawString(left_x, cur_y, q_head)
-        cur_y -= 14.0
+        for line in _wrap(q_head, "Helvetica-Bold", 10.5, content_w):
+            _ensure_space(16)
+            c.setFont("Helvetica-Bold", 10.5)
+            c.setFillColor(colors.black)
+            c.drawString(left_x, cur_y, line)
+            cur_y -= 14.0
 
-        c.setFont("Helvetica", 9)
-        c.setFillColor(colors.HexColor("#222222"))
+        c.setFillColor(INK)
         for line in prompt_lines:
             _ensure_space(14.0)
+            c.setFont("Helvetica", 9)
             c.drawString(left_x, cur_y, line)
             cur_y -= 12.0
 
+        _ensure_space(28)
         c.setFont("Helvetica-Bold", 9)
         c.drawString(left_x, cur_y, "Reference Answer:")
         cur_y -= 12.0
-        c.setFont("Helvetica", 9)
-        for line in simpleSplit(item.reference_text, "Helvetica", 9, content_w - 8):
+        for line in _wrap(item.reference_text, "Helvetica", 9, content_w - 8):
             _ensure_space(14.0)
+            c.setFont("Helvetica", 9)
             c.drawString(left_x + 8, cur_y, line)
             cur_y -= 12.0
 
+        _ensure_space(28)
         c.setFont("Helvetica-Bold", 9)
         c.drawString(left_x, cur_y, "Rubric Criteria:")
         cur_y -= 12.0
-        c.setFont("Helvetica", 8.5)
         for crit in item.criteria:
             crit_text = (
                 f"* [{crit.get('id')}] ({crit.get('max_marks')} marks): "
@@ -539,15 +559,15 @@ def render_teacher_key_pdf(
             alts = crit.get("alternatives") or []
             if alts:
                 crit_text += f" | Alternatives: {', '.join(str(a) for a in alts)}"
-            for line in simpleSplit(crit_text, "Helvetica", 8.5, content_w - 10):
+            for line in _wrap(crit_text, "Helvetica", 8.5, content_w - 10):
                 _ensure_space(13.0)
+                c.setFont("Helvetica", 8.5)
                 c.drawString(left_x + 10, cur_y, line)
                 cur_y -= 11.5
 
         cur_y -= 10.0
         c.setStrokeColor(colors.HexColor("#CCCCCC"))
         c.line(left_x, cur_y + 4, right_x, cur_y + 4)
-        c.restoreState()
 
     c.save()
     return buf.getvalue(), page_num
