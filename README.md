@@ -21,6 +21,10 @@ is connected and the custom start command is cleared.
   attach Kaggle Secrets named `BACKEND_URL` (the HTTPS API origin, without /v1)
   and `WORKER_TOKEN` (matching Railway). Enable `KAGGLE_LAUNCH_ENABLED=true`
   on the API after both secrets are attached. Keep every credential out of Git.
+- Check `/v1/health` for database connectivity. A failed database query returns
+  503. In production, `flags.kaggle_launch_configured` and
+  `flags.kaggle_archive_configured` indicate environment configuration only.
+  Verify with a fresh heartbeat and archive read before the [pilot](PRODUCTION_PLAN.md).
 - Submit scans, then choose **Inbox → Start Processing**. One authenticated
   request launches the school's queue. Check worker heartbeat and pending count.
   The worker requests a T4, exits after three idle minutes, and has a two-hour

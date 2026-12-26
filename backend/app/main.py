@@ -36,7 +36,10 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         await run_startup_migrations_and_seed(engine, cfg)
         app.state.schema_ready = True
         archive = None
-        if cfg.STORAGE_BACKEND == "kaggle":
+        # Local development can also authenticate via the Kaggle CLI's OAuth cache.
+        if cfg.STORAGE_BACKEND == "kaggle" and (
+            cfg.kaggle_token_configured or cfg.ENVIRONMENT.lower() not in {"prod", "production"}
+        ):
             from backend.app.services.kaggle_storage import archive_loop
             archive = asyncio.create_task(archive_loop(cfg))
         try:

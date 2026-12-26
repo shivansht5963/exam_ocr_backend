@@ -65,7 +65,7 @@ class KaggleStorage(LocalObjectStorageBackend):
                     name = f"{blob_id}.bin"
                     api.dataset_download_file(dataset, name, path=path, quiet=True, unzip=True)
                     body = (Path(path) / name).read_bytes()
-            except Exception:
+            except (Exception, SystemExit):
                 raise AppError(503, "ARCHIVE_UNAVAILABLE", "Kaggle storage unavailable.", retryable=True) from None
         return AESGCM(secret).decrypt(body[:12], body[12:], key.encode())
 

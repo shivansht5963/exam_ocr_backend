@@ -1034,11 +1034,22 @@ async def test_start_processing_reserves_one_run(client, teacher_auth, db_sessio
     assert (await client.post(route)).status_code == 401
     assert (await client.post(route, headers=headers)).status_code == 503
     test_settings.KAGGLE_LAUNCH_ENABLED = True
+    test_settings.ENVIRONMENT = "production"
+    monkeypatch.delenv("KAGGLE_API_TOKEN", raising=False)
+    assert (await client.post(route, headers=headers)).status_code == 503
+    monkeypatch.setenv("KAGGLE_API_TOKEN", "fixture-only")
     assert (await client.post(route, headers=headers)).status_code == 409
     await enqueue_job(db_session, school_id=await db_session.scalar(select(School.id)),
         kind=TaskKind.OCR_HANDWRITING, target_queue=TargetQueue.KAGGLE_GPU,
         idempotency_key=str(uuid4()), target_entity_type="answers",
         target_entity_id=uuid4(), commit=True)
+    def unavailable(revision):
+        raise SystemExit("private SDK error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(kaggle_launch, "launch", unavailable)
+        failed = await client.post(route, headers=headers)
+        assert failed.status_code == 503 and "private SDK error" not in failed.text
     assert (await client.post(route, headers=headers)).json()["message"] == "Started"
     assert (await client.post(route, headers=headers)).json()["message"] == kaggle_launch.PENDING
     assert len(calls) == 1

@@ -197,6 +197,8 @@ async def test_feature_flags_off_return_404_while_core_question_patch_works(
             assert health.json()["flags"] == {
                 "question_banks": False,
                 "handwriting_profiles": False,
+                "kaggle_launch_configured": False,
+                "kaggle_archive_configured": False,
             }
 
             teacher = await login_user(client, "teacher@demo.school", cfg.SEED_TEACHER_PASSWORD)

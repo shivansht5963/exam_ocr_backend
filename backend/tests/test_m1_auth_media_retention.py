@@ -85,7 +85,32 @@ async def test_health_and_request_id(client: httpx.AsyncClient):
     assert body["status"] == "ok"
     assert body["schema_ready"] is True
     assert body["cloud_ai_enabled"] is False
-    assert body["flags"] == {"question_banks": True, "handwriting_profiles": True}
+    assert resp.headers["cache-control"] == "no-store"
+    assert body["flags"] == {
+        "question_banks": True, "handwriting_profiles": True,
+        "kaggle_launch_configured": False, "kaggle_archive_configured": False,
+    }
+
+
+async def test_health_checks_live_connection_and_keeps_secrets_private(
+    client, app_instance, test_settings, monkeypatch,
+):
+    test_settings.KAGGLE_LAUNCH_ENABLED = True
+    test_settings.STORAGE_BACKEND = "kaggle"
+    monkeypatch.setenv("KAGGLE_API_TOKEN", "private-test-value")
+    response = await client.get("/v1/health")
+    assert "private-test-value" not in response.text
+    assert response.json()["flags"]["kaggle_launch_configured"]
+    assert response.json()["flags"]["kaggle_archive_configured"]
+
+    class FailedEngine:
+        def connect(self):
+            raise ConnectionError("private-test-value")
+
+    monkeypatch.setattr(app_instance.state, "db_engine", FailedEngine())
+    failed = await client.get("/v1/health")
+    assert failed.status_code == 503 and "DATABASE_UNAVAILABLE" in failed.text
+    assert "private-test-value" not in failed.text
 
 
 def test_schema_has_40_tables_composite_uniques_and_alembic_upgrade(tmp_path: Path):

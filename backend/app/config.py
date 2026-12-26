@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from functools import lru_cache
 from pathlib import Path
 
@@ -74,6 +75,19 @@ class Settings(BaseSettings):
             if value.startswith(prefix):
                 return "postgresql+asyncpg://" + value[len(prefix):]
         return value
+
+    @property
+    def kaggle_token_configured(self) -> bool:
+        # Kaggle SDK reads the process environment directly. Never serialize the token.
+        return bool(os.environ.get("KAGGLE_API_TOKEN", "").strip())
+
+    @property
+    def kaggle_launch_configured(self) -> bool:
+        return self.KAGGLE_LAUNCH_ENABLED and self.kaggle_token_configured
+
+    @property
+    def kaggle_archive_configured(self) -> bool:
+        return self.STORAGE_BACKEND == "kaggle" and self.kaggle_token_configured
 
     def check_production(self) -> None:
         if self.ENVIRONMENT.lower() not in {"production", "prod"}:

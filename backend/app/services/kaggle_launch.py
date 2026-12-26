@@ -55,6 +55,8 @@ def launch(revision: str) -> str:
 async def start(db, principal, settings, request_id):
     if not settings.KAGGLE_LAUNCH_ENABLED:
         raise AppError(503, "KAGGLE_DISABLED", "Kaggle launch is not configured on this server.")
+    if settings.ENVIRONMENT.lower() in {"prod", "production"} and not settings.kaggle_token_configured:
+        raise AppError(503, "KAGGLE_DISABLED", "Ask the administrator to configure Kaggle access on the API server.")
     school = principal.school_id
     worker = await db.scalar(select(Worker).where(
         Worker.school_id == school, Worker.is_active.is_(True),
@@ -67,20 +69,32 @@ async def start(db, principal, settings, request_id):
         raise AppError(409, "QUEUE_EMPTY", "There are no queued jobs.")
     if status["workers_online"]:
         return "A worker is already online."
-    recent = await db.scalar(select(AuditLog.id).where(
-        AuditLog.school_id == school, AuditLog.action == "KAGGLE_START",
+    recent = await db.scalar(select(AuditLog.action).where(
+        AuditLog.school_id == school, AuditLog.action.in_(("KAGGLE_START", "KAGGLE_START_FAILED")),
         AuditLog.created_at >= datetime.now(timezone.utc) - timedelta(minutes=3),
-    ).limit(1))
-    if recent:
+    ).order_by(AuditLog.created_at.desc()).limit(1))
+    if recent == "KAGGLE_START":
         return PENDING
-    await write_audit_log(db, school_id=school, actor_id=principal.teacher_id,
-        actor_type="TEACHER", action="KAGGLE_START", resource_type="workers",
-        resource_id=worker.id, request_id=request_id)
+    worker_id = worker.id
+
+    async def record(action):
+        await write_audit_log(db, school_id=school, actor_id=principal.teacher_id,
+            actor_type="TEACHER", action=action, resource_type="workers",
+            resource_id=worker_id, request_id=request_id)
+
+    await record("KAGGLE_START")
     # Release the worker row before network I/O. A concurrent request sees the reservation.
     await db.commit()
     try:
         return await asyncio.wait_for(asyncio.to_thread(launch, settings.RAILWAY_GIT_COMMIT_SHA), 50)
-    except (Exception, SystemExit):
+    except asyncio.TimeoutError:
+        # The background thread can still succeed. Keep its reservation.
         raise AppError(503, "KAGGLE_UNAVAILABLE",
                        "Could not confirm the Kaggle run. Check its status and retry in three minutes.",
                        retryable=True, retry_after_seconds=180) from None
+    except (Exception, SystemExit):
+        await record("KAGGLE_START_FAILED")
+        await db.commit()
+        raise AppError(503, "KAGGLE_UNAVAILABLE",
+                       "Kaggle launch failed. Check worker access and GPU quota before retrying.",
+                       retryable=True) from None
