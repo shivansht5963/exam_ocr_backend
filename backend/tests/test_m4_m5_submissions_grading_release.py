@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import json
@@ -39,10 +40,9 @@ class _AsyncClientBridgeTransport(httpx.BaseTransport):
 
     def __init__(self, async_client: httpx.AsyncClient) -> None:
         self._async_client = async_client
+        self._loop = asyncio.get_running_loop()
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
-        import anyio
-
         body = request.read()
 
         async def _forward() -> httpx.Response:
@@ -59,7 +59,8 @@ class _AsyncClientBridgeTransport(httpx.BaseTransport):
                 content=content,
             )
 
-        return anyio.from_thread.run(_forward)
+        # The worker heartbeat uses a dedicated Thread outside AnyIO's pool.
+        return asyncio.run_coroutine_threadsafe(_forward(), self._loop).result(timeout=60)
 
 
 async def _upload_ready_png(

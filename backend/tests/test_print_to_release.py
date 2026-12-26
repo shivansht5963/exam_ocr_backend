@@ -1,4 +1,5 @@
 """Local optical regression with machine print. This is not a handwriting benchmark."""
+import os
 import csv
 import io
 import shutil
@@ -18,7 +19,7 @@ from backend.tests.conftest import auth_headers
 from backend.tests.test_m4_m5_submissions_grading_release import (
     _AsyncClientBridgeTransport, _create_and_publish_exam, _get_class_and_subject, _upload_ready_png,
 )
-from worker.model_manager import OcrInferenceResult
+from worker.model_manager import ModelManager, OcrInferenceResult
 from worker.worker_kaggle import KaggleWorkerRunner
 
 
@@ -40,19 +41,23 @@ class OpticalReader:
 
 
 @pytest.mark.anyio
-@pytest.mark.skipif(not shutil.which("tesseract"), reason="Requires Tesseract with English data")
+@pytest.mark.skipif(os.getenv("FOLIO_GPU_TEST") != "1" and not shutil.which("tesseract"),
+                    reason="Requires Tesseract with English data or the private GPU fixture")
 async def test_printed_answers_to_released_csv(client, teacher_auth, test_settings, db_session):
     token = teacher_auth["access_token"]
     headers = auth_headers(token)
     cls, subject = await _get_class_and_subject(client, token)
-    expected = {"Q1": "Paris", "Q2": "Berlin"}
+    gpu = os.getenv("FOLIO_GPU_TEST") == "1"
+    key = {"Q1": "Paris", "Q2": "Berlin"}
+    expected = {"Q1": "Paris", "Q2": "Madrid"}
+    marks = {"Q1": "2.0", "Q2": "0.0"}
     pub = await _create_and_publish_exam(
         client, token, class_id=cls, subject_id=subject, title="European capitals",
         total_marks="4.0", capture_mode="TEMPLATE_FIRST",
         questions=[
             dict(label=label, prompt_text=f"What is the capital of {country}?", max_marks="2.0",
-                 reference_text=expected[label],
-                 criteria=[{"id": "c1", "description": "Correct capital", "max_marks": "2.0"}])
+                 reference_text=key[label],
+                 criteria=[{"id": "c1", "description": "Award 2 for the correct capital or 0 otherwise", "max_marks": "2.0"}])
             for label, country in zip(expected, ["France", "Germany"], strict=True)
         ],
     )
@@ -75,12 +80,29 @@ async def test_printed_answers_to_released_csv(client, teacher_auth, test_settin
     assert (await client.put(sub + "/pages", headers=headers, json={"media_ids": [media_id]})).status_code == 200
     assert (await client.post(sub + "/process", headers=headers, json={})).status_code == 202
 
+    if gpu:
+        import torch
+        assert torch.cuda.is_available()
+        manager = ModelManager(max_new_tokens=384)
+        from pathlib import Path
+        assert (Path(manager._resolve_adapter_source()) / "adapter_model.safetensors").is_file()
+        print("GPU", torch.cuda.get_device_name(0))
+    else:
+        manager = OpticalReader()
     with httpx.Client(transport=_AsyncClientBridgeTransport(client), base_url="http://testserver") as bridge:
         runner = KaggleWorkerRunner(backend_url="http://testserver", worker_token=test_settings.WORKER_TOKEN,
-                                    use_gpu=True, model_manager=OpticalReader(), http_client=bridge)
+                                    use_gpu=True, model_manager=manager, http_client=bridge)
         try:
             for _ in range(3):
                 assert await anyio.to_thread.run_sync(runner.run_once)
+            if gpu:
+                detail = (await client.get(sub, headers=headers)).json()
+                assert detail["state"] == "NEEDS_REVIEW"
+                for answer in detail["answers"]:
+                    requested = await client.post(f"/v1/answers/{answer['id']}/grade",
+                                                  headers=headers, json={"force_worker": True})
+                    assert requested.status_code == 202, requested.text
+                    assert await anyio.to_thread.run_sync(runner.run_once)
             assert not await anyio.to_thread.run_sync(runner.run_once)
         finally:
             runner.close()
@@ -89,10 +111,17 @@ async def test_printed_answers_to_released_csv(client, teacher_auth, test_settin
     assert {a["question_label"]: a["revisions"][-1]["transcript_text"] for a in detail["answers"]} == expected
     assert (await client.post(exam + "/results/publish", headers=headers, json={})).status_code == 409
     for answer in detail["answers"]:
+        label = answer["question_label"]
+        if gpu:
+            draft = answer["drafts"][-1]
+            print(label, draft["validation_status"], draft["raw_total"])
+            assert draft["validation_status"] == "VALID" and not draft["is_stale"]
+            assert draft["raw_total"] == marks[label]
+            assert not answer["current_decision_id"]
         grade = await client.put(
             f"/v1/answers/{answer['id']}/decision",
             headers={**headers, "If-Match": f'"{answer["etag"]}"'},
-            json={"criterion_marks": [{"id": "c1", "marks": "2.0", "evidence": expected[answer["question_label"]]}]},
+            json={"criterion_marks": [{"id": "c1", "marks": marks[label], "evidence": expected[label]}]},
         )
         assert grade.status_code == 200, grade.text
     etag = (await client.get(sub, headers=headers)).json()["etag"]
@@ -105,6 +134,6 @@ async def test_printed_answers_to_released_csv(client, teacher_auth, test_settin
     exported = await client.get(exam + "/results.csv", headers=headers)
     rows = list(csv.DictReader(io.StringIO(exported.text)))
     assert [(r["roll_number"], r["attendance_status"], r["total_marks"]) for r in rows] == [
-        ("101", "PRESENT", "4.0"), ("102", "ABSENT", ""), ("103", "ABSENT", ""),
+        ("101", "PRESENT", "2.0"), ("102", "ABSENT", ""), ("103", "ABSENT", ""),
     ]
-    assert rows[0]["Q1"] == rows[0]["Q2"] == "2.0"
+    assert {label: rows[0][label] for label in key} == marks
