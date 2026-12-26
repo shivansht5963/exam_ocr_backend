@@ -224,7 +224,7 @@ class KaggleWorkerRunner:
             if skills is not None
             else (list(ALL_WORKER_SKILLS) if self.use_gpu else list(CPU_ONLY_SKILLS))
         )
-        self.model_manager = model_manager or (ModelManager() if self.use_gpu else None)
+        self.model_manager = model_manager or (ModelManager.from_env() if self.use_gpu else None)
         self.fake_vlm = fake_vlm if fake_vlm is not None else (FakeVlmEngine() if self.allow_fake_engine else None)
         self.heartbeat_interval_seconds = float(heartbeat_interval_seconds)
         self.idle_backoff_seconds = tuple(float(s) for s in idle_backoff_seconds) or (2.0,)
@@ -534,9 +534,9 @@ class KaggleWorkerRunner:
             answer_id=UUID(str(payload["answer_id"])) if payload.get("answer_id") else None,
             text_revision=int(payload["text_revision"]) if payload.get("text_revision") is not None else None,
             crop_digest=digest_hasher.hexdigest(),
-            engine="qwen3_vl_lora",
-            model_revision=self.model_manager.base_model_id,
-            adapter_revision=self.model_manager.adapter_id,
+            engine="vlm_lora" if self.model_manager.adapter_id else "vlm_base",
+            model_revision=getattr(self.model_manager, "model_revision", self.model_manager.base_model_id),
+            adapter_revision=getattr(self.model_manager, "adapter_revision", self.model_manager.adapter_id),
             preprocessing_version=PREPROCESSING_VERSION,
             prompt_version=PROMPT_VERSION,
             raw_text="\n".join(t for t in texts if t),
@@ -556,8 +556,8 @@ class KaggleWorkerRunner:
         return OcrResultPayload(
             page_id=UUID(str(payload["page_id"])) if payload.get("page_id") else None,
             crop_digest=_sha256_file(img_path),
-            engine="qwen3_vl_base",
-            model_revision=self.model_manager.base_model_id,
+            engine="vlm_base",
+            model_revision=getattr(self.model_manager, "model_revision", self.model_manager.base_model_id),
             adapter_revision=None,
             preprocessing_version=res.preprocessing_version,
             prompt_version=res.prompt_version,

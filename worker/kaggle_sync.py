@@ -25,7 +25,7 @@ class KaggleMetadataReport:
     errors: list[str]
 
 
-def validate_kaggle_metadata(kaggle_dir: Path | str = DEFAULT_KAGGLE_DIR) -> KaggleMetadataReport:
+def validate_kaggle_metadata(kaggle_dir: Path | str = DEFAULT_KAGGLE_DIR, *, adapter: str = DEFAULT_MODEL_SLUG) -> KaggleMetadataReport:
     """Validate worker/kaggle/kernel-metadata.json and co-located notebook."""
     root = Path(kaggle_dir)
     meta_path = root / "kernel-metadata.json"
@@ -77,10 +77,10 @@ def validate_kaggle_metadata(kaggle_dir: Path | str = DEFAULT_KAGGLE_DIR) -> Kag
         errors.append("enable_gpu must be true")
     if meta.get("enable_internet") is not True:
         errors.append("enable_internet must be true")
-    if DEFAULT_DATALAKE_SLUG not in dataset_sources:
-        errors.append(f"Missing dataset source: {DEFAULT_DATALAKE_SLUG}")
-    if DEFAULT_MODEL_SLUG not in dataset_sources:
-        errors.append(f"Missing dataset source: {DEFAULT_MODEL_SLUG}")
+    if meta.get("is_private") is not True:
+        errors.append("Worker notebook must be private")
+    if dataset_sources != ([] if adapter == "off" else [adapter]):
+        errors.append("Worker must attach only the configured adapter dataset")
 
     return KaggleMetadataReport(
         valid=(len(errors) == 0),

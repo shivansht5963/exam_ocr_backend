@@ -557,7 +557,7 @@ def test_kaggle_worker_metadata_is_valid_and_distinct() -> None:
     assert report.valid is True, f"Metadata errors: {report.errors}"
     assert report.kernel_id == "shivanshtiwari907/ml-lite-exam-worker"
     assert report.code_file == "run_worker_kaggle.ipynb"
-    assert "shivanshtiwari907/exam-ocr-datalake" in report.dataset_sources
+    assert "shivanshtiwari907/exam-ocr-datalake" not in report.dataset_sources
     assert "shivanshtiwari907/exam-ocr-8b-model" in report.dataset_sources
 
     ml_lite_meta_path = Path(r"c:\Users\Shivansh\OneDrive\Desktop\ml_lite\kaggle\kernel-metadata.json")

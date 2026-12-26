@@ -16,6 +16,7 @@ Manages ``unsloth/Qwen3-VL-8B-Instruct-unsloth-bnb-4bit`` +
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -38,8 +39,8 @@ from worker.ml_bridge import (
     resize_image_for_vlm,
 )
 
-BASE_MODEL_ID = "unsloth/Qwen3-VL-8B-Instruct-unsloth-bnb-4bit"
-DEFAULT_ADAPTER_ID = "shivanshtiwari907/exam-ocr-8b-model"
+from shared.ocr_profile import BASE_MODEL_ID, DEFAULT_ADAPTER_ID, OCRProfile
+
 REPETITION_RATIO_THRESHOLD = 1.08
 
 PRINTED_SCAN_OCR_PROMPT = (
@@ -182,6 +183,9 @@ class ModelManager:
         processor: Any = None,
         infer_fn: Callable[[Any, Any, Image.Image | None, str, int], str] | None = None,
     ) -> None:
+        self.profile = None
+        self.model_revision = base_model_id
+        self.adapter_revision = adapter_id
         self.base_model_id = base_model_id
         self.adapter_id = adapter_id
         self.max_pixels = max_pixels
@@ -203,19 +207,50 @@ class ModelManager:
     def processor(self) -> Any:
         return self._processor
 
-    def _resolve_adapter_source(self) -> str | None:
+    @classmethod
+    def from_env(cls):
+        profile = OCRProfile.from_env()
+        manager = cls(
+            base_model_id=profile.OCR_BASE_MODEL,
+            adapter_id=None if profile.OCR_ADAPTER_DATASET == "off" else profile.OCR_ADAPTER_DATASET,
+            max_pixels=profile.OCR_MAX_PIXELS, max_new_tokens=profile.OCR_MAX_NEW_TOKENS,
+        )
+        manager.profile = profile
+        if profile.OCR_BASE_REVISION:
+            manager.model_revision += "@" + profile.OCR_BASE_REVISION
+        return manager
+
+    def _resolve_adapter_source(self, root=Path("/kaggle/input")) -> str | None:
         if not self.adapter_id:
             return None
-        candidate_paths = [
-            Path(self.adapter_id),
-            *[p.parent for p in Path("/kaggle/input").glob("**/exam-ocr-8b-model/**/adapter_config.json")],
-            Path("/kaggle/input/exam-ocr-8b-model"),
-            Path(r"c:\Users\Shivansh\OneDrive\Desktop\ml_lite\models\exam-ocr-8b-model"),
-        ]
-        for path in candidate_paths:
-            if path.is_dir() and (path / "adapter_config.json").is_file():
-                return str(path)
-        return self.adapter_id
+        profile = self.profile
+        if not profile and Path(self.adapter_id).is_dir():
+            return self.adapter_id
+        owner, slug = self.adapter_id.split("/")
+        # Kaggle currently uses datasets/owner/slug or the legacy flat mount.
+        mounts = [root / "datasets" / owner / slug, root / owner / slug, root / slug]
+        dirs = [m for m in mounts if m.is_dir()]
+        if not dirs and not profile and not root.exists():
+            return self.adapter_id
+        subdir = profile.OCR_ADAPTER_SUBDIR if profile else ""
+        candidates = [m / subdir for m in dirs] if subdir else [
+            p.parent for m in dirs for p in m.rglob("adapter_model.safetensors")]
+        dirs = [d for d in candidates if (d / "adapter_config.json").is_file()
+                and (d / "adapter_model.safetensors").is_file()]
+        if len(dirs) != 1:
+            raise ValueError("Expected exactly one mounted adapter. Check OCR_ADAPTER_DATASET and OCR_ADAPTER_SUBDIR.")
+        folder = dirs[0]
+        config = json.loads((folder / "adapter_config.json").read_text())
+        if config.get("base_model_name_or_path") != self.base_model_id:
+            raise ValueError("LoRA base does not match OCR_BASE_MODEL.")
+        digest = hashlib.sha256()
+        with (folder / "adapter_model.safetensors").open("rb") as f:
+            for chunk in iter(lambda: f.read(1048576), b""):
+                digest.update(chunk)
+        if profile and profile.OCR_ADAPTER_SHA256 and digest.hexdigest() != profile.OCR_ADAPTER_SHA256:
+            raise ValueError("Adapter checksum mismatch.")
+        self.adapter_revision = self.adapter_id + "@" + digest.hexdigest()[:24]
+        return str(folder)
 
     def ensure_loaded(self) -> tuple[Any, Any]:
         """Lazy-load base Qwen3-VL-8B model and optional LoRA adapter on first GPU call."""
@@ -229,7 +264,9 @@ class ModelManager:
         load_target = self.base_model_id
         model, processor = FastVisionModel.from_pretrained(
             load_target,
-            load_in_4bit=True,
+            load_in_4bit=self.profile.OCR_LOAD_4BIT if self.profile else True,
+            **({"revision": self.profile.OCR_BASE_REVISION}
+               if self.profile and self.profile.OCR_BASE_REVISION else {}),
             use_gradient_checkpointing=False,
         )
         if adapter_src:
@@ -349,8 +386,8 @@ class ModelManager:
             duration_ms=elapsed_ms,
             retry_used=retry_used,
             alternate_text=alternate_text.strip() if alternate_text is not None else None,
-            model_revision=self.base_model_id,
-            adapter_revision=self.adapter_id,
+            model_revision=self.model_revision,
+            adapter_revision=self.adapter_revision,
             preprocessing_version=PREPROCESSING_VERSION,
             prompt_version=PROMPT_VERSION,
         )
@@ -383,7 +420,7 @@ class ModelManager:
             duration_ms=elapsed_ms,
             retry_used=False,
             alternate_text=None,
-            model_revision=self.base_model_id,
+            model_revision=self.model_revision,
             adapter_revision=None,
             preprocessing_version="raw_resized_v1",
             prompt_version="printed_scan_v1",

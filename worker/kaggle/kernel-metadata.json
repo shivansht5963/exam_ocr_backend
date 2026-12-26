@@ -12,7 +12,6 @@
     "gpu"
   ],
   "dataset_sources": [
-    "shivanshtiwari907/exam-ocr-datalake",
     "shivanshtiwari907/exam-ocr-8b-model"
   ],
   "kernel_sources": [],

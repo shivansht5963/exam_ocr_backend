@@ -11,6 +11,7 @@ from pathlib import Path
 
 from sqlalchemy import select
 
+from shared.ocr_profile import OCRProfile
 from backend.app.core.errors import AppError
 from backend.app.core.security import hash_token
 from backend.app.db.models import AuditLog, Worker
@@ -23,7 +24,32 @@ ACTIVE = {"QUEUED", "RUNNING", "CANCEL_REQUESTED"}
 PENDING = "Kaggle is already starting or running. Watch the queue for updates."
 
 
-def launch(revision: str) -> str:
+def render_worker(folder: Path, revision: str, profile: OCRProfile):
+    """Pin the worker source and attach only the selected weights. Never serialize backend settings."""
+    if revision and not re.fullmatch("[0-9a-f]{40}", revision):
+        raise ValueError("Invalid deployment revision")
+    shutil.copytree(FOLDER, folder, dirs_exist_ok=True)
+    manifest = folder / "kernel-metadata.json"
+    meta = json.loads(manifest.read_text())
+    if meta["id"] != KERNEL or meta["is_private"] is not True or meta["enable_gpu"] is not True:
+        raise ValueError("Invalid worker metadata")
+    adapter = profile.OCR_ADAPTER_DATASET
+    meta["dataset_sources"] = [] if adapter == "off" else [adapter]
+    manifest.write_text(json.dumps(meta))
+    notebook = folder / meta["code_file"]
+    nb = json.loads(notebook.read_text())
+    lines = nb["cells"][0]["source"]
+    marker = "profile = {}  # FOLIO_OCR_PROFILE\n"
+    checkout = 'backend = checkout("exam_ocr_backend", "main")\n'
+    if lines.count(marker) != 1 or lines.count(checkout) != 1:
+        raise ValueError("Unrecognized worker template")
+    lines[lines.index(marker)] = "profile = " + repr(profile.worker_env()) + "\n"
+    if revision:
+        lines[lines.index(checkout)] = checkout.replace('"main"', repr(revision))
+    notebook.write_text(json.dumps(nb))
+
+
+def launch(settings) -> str:
     from kaggle import api
 
     state = api.kernels_status(KERNEL).status.name
@@ -33,20 +59,8 @@ def launch(revision: str) -> str:
         raise ValueError("Unexpected notebook state")
     with tempfile.TemporaryDirectory() as work:
         folder = Path(work)
-        shutil.copytree(FOLDER, folder, dirs_exist_ok=True)
-        meta = json.loads((folder / "kernel-metadata.json").read_text())
-        if meta["id"] != KERNEL or meta["is_private"] is not True or meta["enable_gpu"] is not True:
-            raise ValueError("Invalid worker metadata")
-        if revision:
-            if not re.fullmatch("[0-9a-f]{40}", revision):
-                raise ValueError("Invalid deployment revision")
-            notebook = folder / meta["code_file"]
-            nb = json.loads(notebook.read_text())
-            for cell in nb["cells"]:
-                cell["source"] = [line.replace('checkout("exam_ocr_backend", "main")',
-                    f'checkout("exam_ocr_backend", "{revision}")') for line in cell["source"]]
-            notebook.write_text(json.dumps(nb))
-        result = api.kernels_push(work, timeout="7200", acc="NvidiaTeslaT4")
+        render_worker(folder, settings.RAILWAY_GIT_COMMIT_SHA, settings)
+        result = api.kernels_push(work, timeout=str(settings.OCR_RUN_SECONDS), acc="NvidiaTeslaT4")
         if not result or result.error or result.invalidDatasetSources:
             raise RuntimeError("Notebook launch failed")
     return "Kaggle accepted the GPU run. The worker will connect after setup."
@@ -86,7 +100,7 @@ async def start(db, principal, settings, request_id):
     # Release the worker row before network I/O. A concurrent request sees the reservation.
     await db.commit()
     try:
-        return await asyncio.wait_for(asyncio.to_thread(launch, settings.RAILWAY_GIT_COMMIT_SHA), 50)
+        return await asyncio.wait_for(asyncio.to_thread(launch, settings), 50)
     except asyncio.TimeoutError:
         # The background thread can still succeed. Keep its reservation.
         raise AppError(503, "KAGGLE_UNAVAILABLE",

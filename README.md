@@ -121,8 +121,7 @@ Validate worker metadata and verify Kaggle dataset connectivity:
 python -m worker.kaggle_sync --validate --check-datasets
 ```
 
-Attached Kaggle datasets configured in `worker/kaggle/kernel-metadata.json`:
-- `shivanshtiwari907/exam-ocr-datalake`
+Only inference weights are attached to each worker. The training lake stays separate.
 - `shivanshtiwari907/exam-ocr-8b-model` (LoRA adapter; `ModelManager` uses scoped `disable_adapter()` in `try/finally` for printed scans and fallback text tasks)
 
 To run the headless CPU worker locally against a running backend:
@@ -145,3 +144,14 @@ python -m worker.worker_kaggle --backend-url http://127.0.0.1:8000 --worker-toke
 With LOCAL_BANK_PDF=true and question banks enabled, the API verifies text PDFs in a bounded subprocess. Use numbered questions such as Q1 and Q2. Digital-only banks can be reviewed without a GPU. Check question boundaries and marks before saving. To use image-only scans, attach individual images and connect the OCR worker. Groq stays optional and requires private server configuration and explicit cloud analysis.
 
 For an isolated model rehearsal set FOLIO_GPU_TEST=1 only on a prepared GPU host with Unsloth loaded first and the approved adapter mounted. Run backend/tests/test_print_to_release.py against its disposable fixtures. The expected answers include one deliberate mistake, with 2/4 released after review. The CPU version uses Tesseract on printed text.
+
+
+## Changing OCR models
+
+Set the OCR variables from .env.example on the API service. Each Start processing request that launches a new worker renders a private notebook with the approved model settings and pins the backend commit. A running worker retains its previous model until it exits.
+
+1. Save the previous values, wait for an idle queue and upload a new LoRA to a separate private Kaggle dataset. Use an immutable dataset per release for simple rollback.
+2. Set OCR_ADAPTER_DATASET to owner/slug and OCR_ADAPTER_SHA256 to the full SHA-256 of adapter_model.safetensors. Set OCR_ADAPTER_SUBDIR if multiple folders contain adapters. The folder needs adapter_config.json and adapter_model.safetensors. The base recorded by PEFT must match OCR_BASE_MODEL.
+3. For a base change, update OCR_BASE_MODEL, OCR_BASE_REVISION (Hugging Face commit) and the compatible adapter together. OCR_ADAPTER_DATASET=off with the checksum and subdirectory cleared selects base-only OCR. Use compatible Unsloth vision models with the same chat and image interface. New architectures can require a different loader.
+4. OCR_ML_COMMIT pins the preprocessing repository. OCR_LOAD_4BIT, OCR_MAX_PIXELS and OCR_MAX_NEW_TOKENS control inference. OCR_IDLE_SECONDS and OCR_RUN_SECONDS bound the session. Set GROQ_MODEL separately for cloud grading.
+5. Deploy, start a new worker and check one known paper, including an incorrect answer. Inspect the stored model and adapter revisions, review the marks and compare the CSV. Restore the prior values and launch a fresh worker to roll back. Existing grades are preserved.
