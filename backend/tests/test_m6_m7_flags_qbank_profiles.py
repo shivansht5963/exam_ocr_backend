@@ -1047,3 +1047,59 @@ async def test_manual_bank_import_all_preserves_order_and_requires_review(client
     assert [q["prompt_text"] for q in imported.json()["questions"]] == prompts
     assert imported.json()["exam_total_marks"] == "26.0"
     assert (await submit(current)).status_code == 409
+
+
+async def _inline_bank_pdf(client, headers, subject, data):
+    upload = await client.post("/v1/uploads/presign", headers=headers, json={
+        "purpose": "QUESTION_BANK_FILE", "mime_type": "application/pdf", "size_bytes": len(data),
+    })
+    assert upload.status_code == 201
+    meta = upload.json()
+    put = await client.put(meta["upload_url"], content=data, headers={"Content-Type": "application/pdf"})
+    assert put.status_code == 200
+    confirm = f"/v1/uploads/{meta['media_id']}/confirm"
+    seal = await client.post(confirm, headers=headers)
+    assert seal.status_code == 200, seal.text
+    assert seal.json()["lifecycle_state"] == "READY"
+    assert (await client.post(confirm, headers=headers)).status_code == 200
+    bank = await client.post("/v1/question-banks", headers=headers, json={
+        "subject_id": subject, "title": "PDF exercise", "media_ids": [meta["media_id"]],
+    })
+    assert bank.status_code == 201, bank.text
+    return "/v1/question-banks/" + bank.json()["id"]
+
+
+async def test_bank_pdf_review_with_no_worker_or_provider(client, teacher_auth, test_settings):
+    test_settings.LOCAL_BANK_PDF = True
+    token = teacher_auth["access_token"]
+    headers = auth_headers(token)
+    _, subject, _ = await _get_teacher_context(client, token)
+    pdf = _make_digital_pdf_bytes(["Term paper", "1. What is a queue?", "Give an example.", "Q2: Define a tree."])
+    path = await _inline_bank_pdf(client, headers, subject, pdf)
+    ready = await client.post(path + "/analyze", headers=headers, json={"use_cloud_ai": False})
+    assert ready.status_code == 202, ready.text
+    assert ready.json()["status"] == "REVIEW" and not ready.json()["job_ids"]
+    detail = (await client.get(path, headers=headers)).json()
+    assert [q["prompt_text"] for q in detail["questions"]] == [
+        "What is a queue? Give an example.", "Define a tree.",
+    ]
+    assert not any(q["is_bank_approved"] for q in detail["questions"])
+    assert (await client.post(path + "/analyze", headers=headers)).status_code == 409
+    assert (await client.post(path + "/save", headers=headers, json={})).json()["saved_question_count"] == 2
+    assert (await client.get("/v1/ai/status", headers=headers)).json()["queue_depth"] == 0
+
+
+@pytest.mark.parametrize("lines,code", [
+    ([], "SCANNED_PDF"), (["Unnumbered instructions"], "QUESTION_LABELS_REQUIRED"),
+    (["Q1. Explain FIFO.", "Q2. Explain FIFO."], "DUPLICATE_BANK_QUESTIONS"),
+])
+async def test_unreadable_bank_is_not_saved_as_empty(client, teacher_auth, test_settings, lines, code):
+    test_settings.LOCAL_BANK_PDF = True
+    token = teacher_auth["access_token"]
+    headers = auth_headers(token)
+    _, subject, _ = await _get_teacher_context(client, token)
+    path = await _inline_bank_pdf(client, headers, subject, _make_digital_pdf_bytes(lines))
+    response = await client.post(path + "/analyze", headers=headers)
+    assert response.status_code == 422 and code in response.text, response.text
+    detail = (await client.get(path, headers=headers)).json()
+    assert detail["status"] == "UPLOADED" and not detail["questions"]

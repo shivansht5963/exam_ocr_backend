@@ -2,11 +2,7 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import re
-import subprocess
-import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence, Union
@@ -21,7 +17,6 @@ from shared.schemas import (
     MappingStatus,
     NormBBox,
     PageAlignmentItem,
-    PdfPageTextItem,
     SpanSource,
     SuggestedAnswerItem,
     SuggestedSpanItem,
@@ -30,10 +25,15 @@ from shared.schemas import (
     encode_page_identity_bits,
 )
 
-DEFAULT_MAX_PDF_BYTES = 25 * 1024 * 1024
-DEFAULT_MAX_PDF_PAGES = 30
-DEFAULT_PDF_TIMEOUT_SECONDS = 30
-DEFAULT_LOW_TEXT_CHAR_THRESHOLD = 20
+from shared.pdf_text import (
+    DEFAULT_MAX_PDF_BYTES,
+    DEFAULT_MAX_PDF_PAGES,
+    DEFAULT_PDF_TIMEOUT_SECONDS,
+    DEFAULT_LOW_TEXT_CHAR_THRESHOLD,
+    PdfVerificationError,
+    PdfVerificationResult,
+    verify_and_extract_pdf_subprocess,
+)
 
 # Default canonical normalized fiducial centers (TL, TR, BR, BL)
 DEFAULT_CANONICAL_FIDUCIALS: tuple[tuple[float, float], ...] = (
@@ -42,202 +42,6 @@ DEFAULT_CANONICAL_FIDUCIALS: tuple[tuple[float, float], ...] = (
     (0.95, 0.95),
     (0.05, 0.95),
 )
-
-
-class PdfVerificationError(ValueError):
-    """Raised when a PDF fails isolated verification (oversized, corrupt, >30 pages, timeout)."""
-
-    def __init__(self, error_code: str, message: str) -> None:
-        super().__init__(message)
-        self.error_code = error_code
-        self.message = message
-
-
-@dataclass
-class PdfVerificationResult:
-    size_bytes: int
-    sha256: str
-    page_count: int
-    pages: list[PdfPageTextItem]
-    extracted_questions: list[dict[str, Any]] = field(default_factory=list)
-
-
-_SUBPROCESS_PYPDF_SCRIPT = r"""
-import json
-import sys
-from pypdf import PdfReader
-
-pdf_path = sys.argv[1]
-max_pages = int(sys.argv[2])
-low_text_threshold = int(sys.argv[3])
-
-try:
-    reader = PdfReader(pdf_path, strict=False)
-except Exception as exc:
-    print(json.dumps({"ok": False, "error_code": "CORRUPT_PDF", "message": f"Failed to open PDF: {exc}"}))
-    sys.exit(2)
-
-if getattr(reader, "is_encrypted", False):
-    try:
-        dec = reader.decrypt("")
-        if dec == 0:
-            print(json.dumps({"ok": False, "error_code": "ENCRYPTED_PDF", "message": "Encrypted PDF is not supported."}))
-            sys.exit(2)
-    except Exception as exc:
-        print(json.dumps({"ok": False, "error_code": "CORRUPT_PDF", "message": f"Failed to decrypt PDF: {exc}"}))
-        sys.exit(2)
-
-try:
-    page_count = len(reader.pages)
-except Exception as exc:
-    print(json.dumps({"ok": False, "error_code": "CORRUPT_PDF", "message": f"Corrupt PDF page tree: {exc}"}))
-    sys.exit(2)
-
-if page_count <= 0:
-    print(json.dumps({"ok": False, "error_code": "CORRUPT_PDF", "message": "PDF contains zero pages."}))
-    sys.exit(2)
-
-if page_count > max_pages:
-    print(json.dumps({"ok": False, "error_code": "PDF_PAGE_LIMIT_EXCEEDED", "message": f"PDF has {page_count} pages (max {max_pages})."}))
-    sys.exit(2)
-
-pages = []
-for idx, page in enumerate(reader.pages, start=1):
-    try:
-        txt = page.extract_text() or ""
-    except Exception:
-        txt = ""
-    stripped = txt.strip()
-    char_count = len(stripped)
-    pages.append({
-        "page_num": idx,
-        "text": stripped,
-        "char_count": char_count,
-        "needs_ocr_fallback": char_count < low_text_threshold,
-    })
-
-print(json.dumps({"ok": True, "page_count": page_count, "pages": pages}))
-"""
-
-
-def _extract_questions_from_pages(pages: list[PdfPageTextItem]) -> list[dict[str, Any]]:
-    """Heuristic extraction of labelled questions from extracted digital PDF text."""
-    q_re = re.compile(
-        r"^(?:Q(?:uestion)?\s*\.?\s*(\d+(?:\([a-zA-Z0-9]+\)|[a-zA-Z])?)|(\d+(?:\([a-zA-Z0-9]+\)))[.):]?)\s*(.*)$",
-        re.IGNORECASE,
-    )
-    questions: list[dict[str, Any]] = []
-    current: dict[str, Any] | None = None
-
-    for page in pages:
-        for line in page.text.splitlines():
-            stripped = line.strip()
-            if not stripped:
-                continue
-            m = q_re.match(stripped)
-            if m:
-                if current is not None:
-                    questions.append(current)
-                raw_num = m.group(1) or m.group(2)
-                label = f"Q{raw_num}" if not str(raw_num).upper().startswith("Q") else str(raw_num)
-                rest = (m.group(3) or "").strip()
-                current = {
-                    "label": label,
-                    "page_num": page.page_num,
-                    "prompt_text": rest,
-                }
-            elif current is not None:
-                current["prompt_text"] = (
-                    f"{current['prompt_text']} {stripped}".strip()
-                    if current["prompt_text"]
-                    else stripped
-                )
-    if current is not None:
-        questions.append(current)
-    return questions
-
-
-def verify_and_extract_pdf_subprocess(
-    pdf_path: Union[str, Path],
-    *,
-    max_bytes: int = DEFAULT_MAX_PDF_BYTES,
-    max_pages: int = DEFAULT_MAX_PDF_PAGES,
-    timeout_seconds: int = DEFAULT_PDF_TIMEOUT_SECONDS,
-    low_text_char_threshold: int = DEFAULT_LOW_TEXT_CHAR_THRESHOLD,
-) -> PdfVerificationResult:
-    """Verify PDF bounds & integrity via pypdf in an isolated subprocess and extract text."""
-    path = Path(pdf_path)
-    if not path.is_file():
-        raise PdfVerificationError("FILE_NOT_FOUND", f"PDF file not found: {path}")
-
-    size_bytes = path.stat().st_size
-    if size_bytes <= 0:
-        raise PdfVerificationError("EMPTY_FILE", "PDF file is empty.")
-    if size_bytes > max_bytes:
-        raise PdfVerificationError(
-            "FILE_TOO_LARGE",
-            f"PDF size {size_bytes} bytes exceeds max {max_bytes} bytes.",
-        )
-
-    sha256_hash = hashlib.sha256()
-    with path.open("rb") as fh:
-        head = fh.read(1024)
-        if b"%PDF-" not in head:
-            raise PdfVerificationError("INVALID_PDF_HEADER", "Missing %PDF- magic header.")
-        sha256_hash.update(head)
-        while chunk := fh.read(65536):
-            sha256_hash.update(chunk)
-    digest = sha256_hash.hexdigest()
-
-    try:
-        proc = subprocess.run(
-            [
-                sys.executable,
-                "-c",
-                _SUBPROCESS_PYPDF_SCRIPT,
-                str(path),
-                str(max_pages),
-                str(low_text_char_threshold),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=timeout_seconds,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise PdfVerificationError(
-            "PDF_TIMEOUT",
-            f"PDF verification timed out after {timeout_seconds}s.",
-        ) from exc
-
-    stdout = (proc.stdout or "").strip()
-    if not stdout:
-        stderr = (proc.stderr or "").strip()
-        raise PdfVerificationError(
-            "CORRUPT_PDF",
-            f"PDF subprocess returned empty output (rc={proc.returncode}): {stderr}",
-        )
-
-    try:
-        data = json.loads(stdout.splitlines()[-1])
-    except json.JSONDecodeError as exc:
-        raise PdfVerificationError("CORRUPT_PDF", f"Invalid PDF probe JSON: {stdout}") from exc
-
-    if not data.get("ok"):
-        raise PdfVerificationError(
-            str(data.get("error_code", "CORRUPT_PDF")),
-            str(data.get("message", "PDF verification failed.")),
-        )
-
-    pages = [PdfPageTextItem.model_validate(item) for item in data["pages"]]
-    extracted_questions = _extract_questions_from_pages(pages)
-    return PdfVerificationResult(
-        size_bytes=size_bytes,
-        sha256=digest,
-        page_count=int(data["page_count"]),
-        pages=pages,
-        extracted_questions=extracted_questions,
-    )
 
 
 # ---------------------------------------------------------------------------

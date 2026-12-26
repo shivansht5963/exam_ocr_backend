@@ -704,13 +704,14 @@ async def confirm_upload(
     teacher: Teacher,
     media_id: UUID,
     request_id: str,
+    local_bank_pdf: bool = False,
 ) -> tuple[int, MediaObject, UUID | None, list[str]]:
     """Verify an uploaded image inline (200) or enqueue PDF verification (202)."""
     media = await session.scalar(
         select(MediaObject).where(
             MediaObject.school_id == school_id,
             MediaObject.id == media_id,
-        )
+        ).with_for_update()
     )
     if media is None:
         raise AppError(404, "MEDIA_NOT_FOUND", "Media object not found.")
@@ -748,6 +749,11 @@ async def confirm_upload(
             request_id=request_id,
         )
         return 200, sealed, None, warnings
+
+    if local_bank_pdf and media.purpose == MediaPurpose.QUESTION_BANK_FILE and media.mime_type == "application/pdf":
+        from backend.app.services.bank_pdf import seal_bank_pdf
+        await seal_bank_pdf(session, storage, media, teacher.id, request_id)
+        return 200, media, None, []
 
     # PDF path: check staging presence & basic header/size guard before queuing CPU job
     if not storage.exists(media.staging_key):

@@ -139,3 +139,9 @@ python -m worker.worker_kaggle --backend-url http://127.0.0.1:8000 --worker-toke
 **Optional text AI.** Choose one provider on the API service. Groq uses `CLOUD_AI_PROVIDER=groq`, `GROQ_API_KEY` and `GROQ_MODEL`. For xAI Grok use `CLOUD_AI_PROVIDER=xai`, `XAI_API_KEY` and the exact `XAI_MODEL` enabled on that account. Set secrets in the service dashboard. Enable `CLOUD_AI_ENABLED` only after checking privacy, cost and quota. No cross-provider credential fallback occurs. The health flag means the selected configuration is complete. Verify it with a non-sensitive test question. Text AI does not start the image-processing worker.
 
 **Regression check.** From the repository root, set `FOLIO_SAMPLE_DIR` to an existing empty output directory and run `python -m pytest -q backend/tests/test_m3_exams_snapshots_and_print.py -k printed_bank` with both feature flags on. This builds fictional student and teacher PDFs through the API and checks straight and tilted pages through the worker. Keep the confidential teacher PDF separate when distributing papers.
+
+### Digital question banks
+
+With LOCAL_BANK_PDF=true and question banks enabled, the API verifies text PDFs in a bounded subprocess. Use numbered questions such as Q1 and Q2. Digital-only banks can be reviewed without a GPU. Check question boundaries and marks before saving. To use image-only scans, attach individual images and connect the OCR worker. Groq stays optional and requires private server configuration and explicit cloud analysis.
+
+For an isolated model rehearsal set FOLIO_GPU_TEST=1 only on a prepared GPU host with Unsloth loaded first and the approved adapter mounted. Run backend/tests/test_print_to_release.py against its disposable fixtures. The expected answers include one deliberate mistake, with 2/4 released after review. The CPU version uses Tesseract on printed text.

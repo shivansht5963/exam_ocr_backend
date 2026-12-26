@@ -154,6 +154,7 @@ async def confirm_media_upload(
     principal: Principal = Depends(get_current_principal),
     db: AsyncSession = Depends(get_db),
     storage: StorageBackend = Depends(get_storage),
+    settings: Settings = Depends(get_settings),
     idempotency_key: str | None = Depends(get_idempotency_key),
     request_id: str = Depends(get_request_id),
 ) -> JSONResponse:
@@ -182,6 +183,7 @@ async def confirm_media_upload(
         teacher=principal.teacher,
         media_id=media_id,
         request_id=request_id,
+        local_bank_pdf=settings.LOCAL_BANK_PDF and settings.ENABLE_QUESTION_BANKS,
     )
     body = _to_media_status(media, job_id=job_id, warnings=warnings).model_dump(mode="json")
     status_code, saved_body = await save_idempotency(

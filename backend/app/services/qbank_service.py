@@ -53,7 +53,7 @@ from backend.app.services.job_service import (
     register_job_fail_handler,
     register_job_result_handler,
 )
-from backend.app.services.storage_service import StorageBackend
+from backend.app.services.storage_service import StorageBackend, get_storage_backend
 from shared.grading_validator import assert_no_forbidden_grading_fields, validate_rubric_definition
 from shared.schemas import (
     AnswerKeySource,
@@ -575,7 +575,7 @@ async def _try_groq_analyze_bank(
     extracted_pages: list[dict[str, Any]],
     settings: Settings,
 ) -> dict[str, Any] | None:
-    if not settings.CLOUD_AI_ENABLED:
+    if not settings.cloud_configured:
         return None
     try:
         from backend.app.services.groq_client import GroqClient
@@ -589,7 +589,8 @@ async def _try_groq_analyze_bank(
         client = GroqClient(settings)
         res = await client.analyze_question_bank(
             title=bank.title,
-            extracted_pages=extracted_pages,
+            extracted_pages=[{"file_order": page["file_order"], "text": page["text"]}
+                             for page in extracted_pages],
             forbidden_values=forbidden,
         )
         if res is not None:
@@ -611,12 +612,17 @@ async def _finalize_or_enqueue_bank_analysis(
     extracted = list(summary_data.get("extracted_texts") or [])
     extracted.sort(key=lambda item: int(item.get("file_order", 0)))
 
-    use_cloud = bool(summary_data.get("use_cloud_ai", True)) and bool(cfg.CLOUD_AI_ENABLED)
+    use_cloud = bool(summary_data.get("use_cloud_ai", True)) and cfg.cloud_configured
     if use_cloud:
         groq_out = await _try_groq_analyze_bank(
             session, bank=bank, extracted_pages=extracted, settings=cfg
         )
-        if groq_out and groq_out.get("questions"):
+        candidates = (groq_out or {}).get("questions", [])
+        labelled_count = sum(len(page.get("extracted_questions", [])) for page in extracted)
+        # Keep every labelled question if cloud output is incomplete or unusable.
+        if (isinstance(candidates, list) and candidates and len(candidates) >= labelled_count
+                and all(isinstance(q, dict) and str(q.get("prompt_text") or "").strip() for q in candidates)
+                and len({str(q["prompt_text"]).strip() for q in candidates}) == len(candidates)):
             await _materialize_bank_questions(
                 session,
                 bank=bank,
@@ -625,6 +631,25 @@ async def _finalize_or_enqueue_bank_analysis(
                 duplicate_warnings=[str(w) for w in (groq_out.get("duplicate_warnings") or [])],
             )
             return None
+
+    if cfg.LOCAL_BANK_PDF and extracted and all(f.get("source_type") == "DIGITAL_PDF" for f in extracted):
+        questions = [q for file in extracted for q in file["extracted_questions"]]
+        if (any(not file["extracted_questions"] for file in extracted)
+                or any(not q["prompt_text"] for q in questions)):
+            raise AppError(422, "QUESTION_LABELS_REQUIRED",
+                           "Number each question Q1, Q2 and so on, or use Type or paste.")
+        prompts = [q["prompt_text"] for q in questions]
+        if len(prompts) != len(set(prompts)):
+            raise AppError(422, "DUPLICATE_BANK_QUESTIONS",
+                           "Repeated question text found. Review your files before importing.")
+        if len(questions) > 100:
+            raise AppError(422, "BANK_TOO_LARGE", "Split this document into sets of at most 100 questions.")
+        await _materialize_bank_questions(
+            session, bank=bank, raw_questions=questions,
+            summary={"source": "pdf_text", "question_count": len(questions)},
+            duplicate_warnings=["Check question text and marks against your original PDF before saving."],
+        )
+        return None
 
     analysis_round = int(summary_data.get("analysis_round", 1))
     job = await enqueue_job(
@@ -660,6 +685,9 @@ async def analyze_question_bank(
     bank = await _get_bank_with_access(
         db, school_id=school_id, teacher=teacher, bank_id=bank_id
     )
+    await db.refresh(bank, with_for_update=True)
+    if bank.status not in ("UPLOADED", "FAILED"):
+        raise AppError(409, "BANK_ALREADY_ANALYZED", "Open the existing bank to review its progress.")
     files = list(
         (
             await db.scalars(
@@ -683,6 +711,12 @@ async def analyze_question_bank(
     bank.analysis_summary_json = prev_summary
     bank.status = "PROCESSING"
     bank.updated_at = datetime.now(timezone.utc)
+
+    if settings.LOCAL_BANK_PDF and all(file.source_type == "DIGITAL_PDF" for file in files):
+        from backend.app.services.bank_pdf import extract_bank_file
+        storage = get_storage_backend(settings)
+        extracted = [await extract_bank_file(db, storage, bank, file) for file in files]
+        bank.analysis_summary_json = {**prev_summary, "extracted_texts": extracted}
 
     job_ids: list[UUID] = []
     pending_extraction = False

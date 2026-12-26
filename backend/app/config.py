@@ -50,6 +50,7 @@ class Settings(BaseSettings):
 
     # Feature flags (safe-off rollout defaults)
     ENABLE_QUESTION_BANKS: bool = False
+    LOCAL_BANK_PDF: bool = False
     ENABLE_HANDWRITING_PROFILES: bool = False
 
     # CORS (EXT-08)
