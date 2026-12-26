@@ -155,3 +155,28 @@ Set the OCR variables from .env.example on the API service. Each Start processin
 3. For a base change, update OCR_BASE_MODEL, OCR_BASE_REVISION (Hugging Face commit) and the compatible adapter together. OCR_ADAPTER_DATASET=off with the checksum and subdirectory cleared selects base-only OCR. Use compatible Unsloth vision models with the same chat and image interface. New architectures can require a different loader.
 4. OCR_ML_COMMIT pins the preprocessing repository. OCR_LOAD_4BIT, OCR_MAX_PIXELS and OCR_MAX_NEW_TOKENS control inference. OCR_IDLE_SECONDS and OCR_RUN_SECONDS bound the session. Set GROQ_MODEL separately for cloud grading.
 5. Deploy, start a new worker and check one known paper, including an incorrect answer. Inspect the stored model and adapter revisions, review the marks and compare the CSV. Restore the prior values and launch a fresh worker to roll back. Existing grades are preserved.
+
+### Preparing a private Kaggle runtime
+
+Run `scripts/prepare_ocr_runtime.py BASE_MODEL BASE_REVISION /kaggle/working/folio-cache`
+from a private Kaggle CPU notebook, using a full Hugging Face commit. Save a completed
+version with outputs. Set `OCR_RUNTIME_KERNEL` to its owner/slug and `OCR_RUNTIME_SHA256`
+to the runtime.tar digest printed by that build. Set both on Railway in the same edit.
+Never attach the worker secrets to the preparation notebook. Restrict write access
+to the notebook since its dependencies execute with worker privileges.
+
+Each GPU session verifies the package archive before extraction and checks Python,
+model revision and model file sizes. The cached path uses offline Transformers and
+PEFT. It does no pip install or network model fetch. Kaggle still has to schedule
+a session, mount the output, fetch the two pinned source repositories and load
+the model into GPU memory. Keep the same runtime for a compatible new adapter.
+Rebuild for a new base, Python version or package set. Clear both cache variables
+to use the online Unsloth path. A mismatched runtime fails closed.
+
+One Start Processing request covers the queued school work. While waiting,
+GET /v1/ai/status reports requested, queued or connecting. A worker claim or
+heartbeat confirms the connection. The worker loads the model on first use,
+polls within five seconds while warm and makes a final claim before exiting.
+Exact single-page ordinary-paper segments can be reused once within five minutes
+in that process. Changed or unclear mappings require a fresh crop read. Inspect
+the transcript before grading. Teachers still control approval and release.

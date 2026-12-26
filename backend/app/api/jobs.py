@@ -72,7 +72,9 @@ async def read_ai_status(
         school_id=principal.school_id,
         settings=settings,
     )
-    return AIStatusResponse(**data)
+    from backend.app.services.kaggle_launch import progress
+
+    return AIStatusResponse(**data, launch_state=await progress(db, principal.school_id, settings, data))
 
 
 @router.post(

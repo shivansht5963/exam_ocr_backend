@@ -113,3 +113,52 @@ async def start(db, principal, settings, request_id):
         raise AppError(503, "KAGGLE_UNAVAILABLE",
                        "Kaggle launch failed. Check worker access and GPU quota before retrying.",
                        retryable=True) from None
+
+
+def _remote_state():
+    from kaggle import api
+    return api.kernels_status(KERNEL).status.name
+
+
+_state_lock = asyncio.Lock()
+_last_probe = None
+
+
+async def progress(db, school, settings, status):
+    """Query Kaggle only while waiting for a requested launch. Share probes across polling clients."""
+    global _last_probe
+    if status["workers_online"]:
+        busy = any(status["queue_by_status"].get(key) for key in ("CLAIMED", "RUNNING"))
+        return "processing" if busy else "online"
+    if not status["queue_depth"]:
+        return "idle"
+    if not settings.kaggle_launch_configured:
+        return "unconfigured"
+    now = datetime.now(timezone.utc)
+    recent = await db.scalar(select(AuditLog).where(
+        AuditLog.school_id == school,
+        AuditLog.action.in_(("KAGGLE_START", "KAGGLE_START_FAILED")),
+        AuditLog.created_at >= now - timedelta(hours=24),
+    ).order_by(AuditLog.created_at.desc()).limit(1))
+    if not recent:
+        return "ready"
+    if recent.action == "KAGGLE_START_FAILED":
+        return "failed"
+    age = (now - recent.created_at.replace(tzinfo=timezone.utc)).total_seconds()
+    if age < 15:
+        return "requested"
+    async with _state_lock:
+        if not _last_probe or _last_probe[0] != recent.id or (now - _last_probe[1]).total_seconds() > 30:
+            try:
+                state = await asyncio.wait_for(asyncio.to_thread(_remote_state), timeout=4)
+            except (Exception, SystemExit):
+                state = "UNKNOWN"
+            _last_probe = (recent.id, now, state)
+        state = _last_probe[2]
+    if state == "QUEUED":
+        return "queued"
+    if state == "RUNNING":
+        return "connecting"
+    if age < 180:
+        return "requested"
+    return "failed" if state == "ERROR" else "ready"

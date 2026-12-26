@@ -51,7 +51,7 @@ from shared.schemas import (
 )
 
 LEASE_DURATION_SECONDS = 120
-ONLINE_HEARTBEAT_WINDOW_SECONDS = 300
+ONLINE_HEARTBEAT_WINDOW_SECONDS = 90
 RETRY_BACKOFF_SECONDS: dict[int, int] = {
     1: 15,
     2: 60,
@@ -423,6 +423,7 @@ async def claim_job(
     *,
     worker: Worker,
     skills: list[TaskKind],
+    release_if_empty: bool = False,
     storage: StorageBackend | None = None,
     settings: Settings | None = None,
 ) -> JobClaimPayload | None:
@@ -499,6 +500,8 @@ async def claim_job(
                 .where(AIJob.id == claimed_id)
                 .execution_options(populate_existing=True)
             )
+        elif release_if_empty:
+            worker.last_heartbeat_at = None
         await session.commit()
     else:
         async with _SQLITE_CLAIM_LOCK:
@@ -557,6 +560,8 @@ async def claim_job(
                         .execution_options(populate_existing=True)
                     )
                     break
+            if release_if_empty and claimed_job is None:
+                worker.last_heartbeat_at = None
             await session.commit()
 
     if claimed_job is None:

@@ -1053,3 +1053,43 @@ async def test_start_processing_reserves_one_run(client, teacher_auth, db_sessio
     assert (await client.post(route, headers=headers)).json()["message"] == "Started"
     assert (await client.post(route, headers=headers)).json()["message"] == kaggle_launch.PENDING
     assert len(calls) == 1
+
+
+async def test_idle_exit_and_kaggle_progress(client, teacher_auth, db_session, test_settings, monkeypatch):
+    from datetime import datetime, timezone, timedelta
+    from backend.app.db.models import AuditLog
+    from backend.app.services import kaggle_launch
+
+    teacher = auth_headers(teacher_auth["access_token"])
+    worker = _worker_headers(test_settings.WORKER_TOKEN)
+    req = {"worker_id": "test", "skills": ["OCR_HANDWRITING"]}
+    async def state():
+        return (await client.get("/v1/ai/status", headers=teacher)).json()["launch_state"]
+
+    assert (await client.post("/v1/worker/jobs/claim", headers=worker, json=req)).status_code == 204
+    assert await state() == "online"
+    req["release_if_empty"] = True
+    assert (await client.post("/v1/worker/jobs/claim", headers=worker, json=req)).status_code == 204
+    assert await state() == "idle"
+    await enqueue_job(db_session, school_id=await db_session.scalar(select(School.id)),
+        kind=TaskKind.OCR_HANDWRITING, target_queue=TargetQueue.KAGGLE_GPU,
+        idempotency_key=str(uuid4()), target_entity_type="answers", target_entity_id=uuid4(), commit=True)
+    assert await state() == "unconfigured"
+    test_settings.KAGGLE_LAUNCH_ENABLED = True
+    monkeypatch.setenv("KAGGLE_API_TOKEN", "fixture-only")
+    monkeypatch.setattr(kaggle_launch, "launch", lambda settings: "Launched")
+    assert await state() == "ready"
+    assert (await client.post("/v1/ai/start", headers=teacher)).status_code == 202
+    assert await state() == "requested"
+    audit = await db_session.scalar(select(AuditLog).where(AuditLog.action == "KAGGLE_START"))
+    audit.created_at = datetime.now(timezone.utc) - timedelta(seconds=20)
+    await db_session.commit()
+    calls = []
+    monkeypatch.setattr(kaggle_launch, "_remote_state", lambda: calls.append(1) or "QUEUED")
+    assert await state() == await state() == "queued"
+    assert len(calls) == 1
+    monkeypatch.setattr(kaggle_launch, "_last_probe", None)
+    monkeypatch.setattr(kaggle_launch, "_remote_state", lambda: "RUNNING")
+    assert await state() == "connecting"
+    assert (await client.post("/v1/worker/jobs/claim", headers=worker, json=req)).status_code == 200
+    assert await state() == "processing"

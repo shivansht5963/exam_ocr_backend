@@ -305,11 +305,12 @@ class KaggleWorkerRunner:
                 retryable=True,
             ) from None
 
-    def claim_job(self) -> JobClaimPayload | None:
+    def claim_job(self, *, release_if_empty=False) -> JobClaimPayload | None:
         req = WorkerClaimRequest(
             worker_id=self.worker_id,
             skills=self.skills,
             max_jobs=1,
+            release_if_empty=release_if_empty,
         )
         resp = self._client.post(
             f"{self.backend_url}/v1/worker/jobs/claim",
@@ -580,9 +581,9 @@ class KaggleWorkerRunner:
             duration_ms=res.duration_ms,
         ).model_dump(mode="json")
 
-    def run_once(self) -> bool:
+    def run_once(self, *, release_if_empty=False) -> bool:
         """Attempt to claim and execute a single job. Returns True if a job was claimed."""
-        job = self.claim_job()
+        job = self.claim_job(release_if_empty=release_if_empty)
         if job is None:
             return False
 
@@ -638,8 +639,9 @@ class KaggleWorkerRunner:
                 break
             iterations += 1
             claimed = False
+            final_poll = idle_seconds > 0 and time.monotonic() - last_activity >= idle_seconds
             try:
-                claimed = self.run_once()
+                claimed = self.run_once(release_if_empty=final_poll)
             except Exception as exc:
                 logger.warning("Claim/poll loop error: %s", type(exc).__name__)
 
@@ -648,7 +650,7 @@ class KaggleWorkerRunner:
                 self._backoff_idx = 0
                 continue
 
-            if idle_seconds > 0 and time.monotonic() - last_activity >= idle_seconds:
+            if final_poll:
                 logger.info("Idle limit reached, releasing compute.")
                 break
             delay = self.idle_backoff_seconds[

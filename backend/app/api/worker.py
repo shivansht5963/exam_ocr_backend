@@ -65,6 +65,7 @@ async def claim_worker_job(
         db,
         worker=worker,
         skills=payload.skills,
+        release_if_empty=payload.release_if_empty,
         storage=storage,
         settings=settings,
     )

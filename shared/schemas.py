@@ -325,6 +325,7 @@ class GradingSuggestionContract(BaseModel):
 
 
 class WorkerClaimRequest(BaseModel):
+    release_if_empty: bool = False
     worker_id: str
     skills: list[TaskKind]
     max_jobs: int = Field(default=1, ge=1, le=10)
