@@ -944,7 +944,7 @@ async def import_questions_to_exam(
         select(Exam).where(
             Exam.school_id == school_id,
             Exam.id == exam_id,
-        )
+        ).with_for_update()
     )
     if exam is None:
         raise AppError(404, "EXAM_NOT_FOUND", "Exam not found.")

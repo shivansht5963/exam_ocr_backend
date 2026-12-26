@@ -1,0 +1,110 @@
+"""Local optical regression with machine print. This is not a handwriting benchmark."""
+import csv
+import io
+import shutil
+import subprocess
+from uuid import UUID
+
+import anyio
+import cv2
+import httpx
+import numpy as np
+import pypdfium2 as pdfium
+import pytest
+from sqlalchemy import select
+
+from backend.app.db.models import ExamRoster
+from backend.tests.conftest import auth_headers
+from backend.tests.test_m4_m5_submissions_grading_release import (
+    _AsyncClientBridgeTransport, _create_and_publish_exam, _get_class_and_subject, _upload_ready_png,
+)
+from worker.model_manager import OcrInferenceResult
+from worker.worker_kaggle import KaggleWorkerRunner
+
+
+class OpticalReader:
+    """Test-only reader for known printed words, without network or student data."""
+    base_model_id = "tesseract-test"
+    adapter_id = None
+
+    def transcribe_handwriting(self, path):
+        image = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+        # Suppress only the light ruling on this controlled synthetic fixture.
+        _, binary = cv2.threshold(image, 120, 255, cv2.THRESH_BINARY)
+        result = subprocess.run(
+            ["tesseract", "stdin", "stdout", "--psm", "6", "-l", "eng"],
+            input=cv2.imencode(".png", binary)[1].tobytes(),
+            capture_output=True, timeout=15, check=True,
+        )
+        return OcrInferenceResult(raw_text=result.stdout.decode().strip())
+
+
+@pytest.mark.anyio
+@pytest.mark.skipif(not shutil.which("tesseract"), reason="Requires Tesseract with English data")
+async def test_printed_answers_to_released_csv(client, teacher_auth, test_settings, db_session):
+    token = teacher_auth["access_token"]
+    headers = auth_headers(token)
+    cls, subject = await _get_class_and_subject(client, token)
+    expected = {"Q1": "Paris", "Q2": "Berlin"}
+    pub = await _create_and_publish_exam(
+        client, token, class_id=cls, subject_id=subject, title="European capitals",
+        total_marks="4.0", capture_mode="TEMPLATE_FIRST",
+        questions=[
+            dict(label=label, prompt_text=f"What is the capital of {country}?", max_marks="2.0",
+                 reference_text=expected[label],
+                 criteria=[{"id": "c1", "description": "Correct capital", "max_marks": "2.0"}])
+            for label, country in zip(expected, ["France", "Germany"], strict=True)
+        ],
+    )
+    exam = "/v1/exams/" + pub["exam"]["id"]
+    version = pub["exam_version"]
+    roster = list((await db_session.scalars(select(ExamRoster).where(
+        ExamRoster.exam_version_id == UUID(version["id"])).order_by(ExamRoster.roll_number))).all())
+    pdf = await client.get(exam + "/print?variant=student&format=pdf", headers=headers)
+    with pdfium.PdfDocument(pdf.content) as doc:
+        sheet = np.array(doc[0].render(scale=2.5).to_pil().convert("RGB"))
+    h, w = sheet.shape[:2]
+    for box in version["template_layout_json"]["boxes"]:
+        rect = box["norm_bbox"]
+        origin = (round(rect["x"] * w) + 30, round(rect["y"] * h) + 48)
+        cv2.putText(sheet, expected[box["question_label"]], origin, cv2.FONT_HERSHEY_SIMPLEX,
+                    1.35, (15, 15, 15), 3, cv2.LINE_AA)
+    media_id = await _upload_ready_png(client, token, png_bytes=cv2.imencode(".png", sheet)[1].tobytes())
+    created = await client.post(exam + "/submissions", headers=headers, json={"exam_roster_id": str(roster[0].id)})
+    sub = "/v1/submissions/" + created.json()["id"]
+    assert (await client.put(sub + "/pages", headers=headers, json={"media_ids": [media_id]})).status_code == 200
+    assert (await client.post(sub + "/process", headers=headers, json={})).status_code == 202
+
+    with httpx.Client(transport=_AsyncClientBridgeTransport(client), base_url="http://testserver") as bridge:
+        runner = KaggleWorkerRunner(backend_url="http://testserver", worker_token=test_settings.WORKER_TOKEN,
+                                    use_gpu=True, model_manager=OpticalReader(), http_client=bridge)
+        try:
+            for _ in range(3):
+                assert await anyio.to_thread.run_sync(runner.run_once)
+            assert not await anyio.to_thread.run_sync(runner.run_once)
+        finally:
+            runner.close()
+    detail = (await client.get(sub, headers=headers)).json()
+    assert detail["state"] == "NEEDS_REVIEW"
+    assert {a["question_label"]: a["revisions"][-1]["transcript_text"] for a in detail["answers"]} == expected
+    assert (await client.post(exam + "/results/publish", headers=headers, json={})).status_code == 409
+    for answer in detail["answers"]:
+        grade = await client.put(
+            f"/v1/answers/{answer['id']}/decision",
+            headers={**headers, "If-Match": f'"{answer["etag"]}"'},
+            json={"criterion_marks": [{"id": "c1", "marks": "2.0", "evidence": expected[answer["question_label"]]}]},
+        )
+        assert grade.status_code == 200, grade.text
+    etag = (await client.get(sub, headers=headers)).json()["etag"]
+    approval = await client.post(sub + "/approve", headers={**headers, "If-Match": f'"{etag}"'}, json={})
+    assert approval.status_code == 200, approval.text
+    for student in roster[1:]:
+        absence = await client.patch(f"/v1/exam-roster/{student.id}", headers=headers, json={"attendance_status": "ABSENT"})
+        assert absence.status_code == 200
+    assert (await client.post(exam + "/results/publish", headers=headers, json={})).status_code == 201
+    exported = await client.get(exam + "/results.csv", headers=headers)
+    rows = list(csv.DictReader(io.StringIO(exported.text)))
+    assert [(r["roll_number"], r["attendance_status"], r["total_marks"]) for r in rows] == [
+        ("101", "PRESENT", "4.0"), ("102", "ABSENT", ""), ("103", "ABSENT", ""),
+    ]
+    assert rows[0]["Q1"] == rows[0]["Q2"] == "2.0"

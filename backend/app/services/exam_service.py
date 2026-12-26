@@ -51,6 +51,7 @@ from backend.app.schemas.exams import (
 from backend.app.services.audit_service import write_audit_log
 from backend.app.services.auth_service import verify_class_access
 from backend.app.services.print_template_service import (
+    TEMPLATE_VERSION,
     StudentPrintChoiceGroup,
     StudentPrintQuestion,
     TeacherKeyPrintItem,
@@ -472,7 +473,7 @@ async def create_exam(
         school_id=school_id,
         exam_id=exam.id,
         paper_revision=1,
-        template_version="v1",
+        template_version=TEMPLATE_VERSION,
         capture_mode=exam.capture_mode,
         total_marks=exam.total_marks,
     )
@@ -1582,6 +1583,7 @@ async def publish_exam(
     draft_version.total_marks = declared_total
     draft_version.student_pdf_media_id = student_media.id
     draft_version.teacher_key_pdf_media_id = teacher_media.id
+    draft_version.template_version = template_layout["template_version"]
     draft_version.template_layout_json = template_layout
     draft_version.published_by_teacher_id = teacher.id
     draft_version.published_at = now

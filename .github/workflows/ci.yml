@@ -27,6 +27,13 @@ jobs:
           pip install -r backend/requirements.txt
           pip install httpx pydantic pypdf pypdfium2 opencv-python-headless==4.12.0.88 numpy==2.2.6 Pillow kaggle pytest anyio
 
+      - name: Install printed-text reader for the optical regression
+        run: |
+          if ! command -v tesseract || ! tesseract --list-langs | grep -qx eng; then
+            sudo apt-get update -qq
+            sudo apt-get install -y tesseract-ocr tesseract-ocr-eng
+          fi
+
       - name: Run full offline unit & integration test suite (standalone without ML_LITE_PATH)
         env:
           ML_LITE_PATH: ""

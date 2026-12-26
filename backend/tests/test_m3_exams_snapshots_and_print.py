@@ -884,6 +884,7 @@ async def test_printed_bank_pages_round_trip_through_scanner(client, teacher_aut
     published = await client.post(path + "/publish", headers=headers)
     assert published.status_code == 200, published.text
     layout = published.json()["exam_version"]["template_layout_json"]
+    assert published.json()["exam_version"]["template_version"] == layout["template_version"] == "v2"
     assert [b["question_label"] for b in layout["boxes"]] == [f"Q{n}" for n in range(1, 6)]
     assert layout["boxes"][0]["writing_lines"] < layout["boxes"][-1]["writing_lines"]
     for variant in ["student", "teacher_key"]:
