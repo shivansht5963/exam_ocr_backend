@@ -596,7 +596,7 @@ async def _try_groq_analyze_bank(
             assert_no_forbidden_grading_fields(res)
         return res
     except Exception as exc:
-        logger.warning("Groq analyze_question_bank failed, falling back to worker queue: %s", exc)
+        logger.warning("Cloud AI analyze_question_bank failed, falling back to worker queue: %s", exc)
         return None
 
 
@@ -621,7 +621,7 @@ async def _finalize_or_enqueue_bank_analysis(
                 session,
                 bank=bank,
                 raw_questions=list(groq_out.get("questions") or []),
-                summary=dict(groq_out.get("summary") or {"source": "groq_cloud"}),
+                summary=dict(groq_out.get("summary") or {"source": cfg.CLOUD_AI_PROVIDER + "_cloud"}),
                 duplicate_warnings=[str(w) for w in (groq_out.get("duplicate_warnings") or [])],
             )
             return None
@@ -1276,7 +1276,7 @@ async def generate_answer_key(
                     forbidden_values=forbidden,
                 )
             except Exception as exc:
-                logger.warning("Groq generate_answer_key failed, queuing worker job: %s", exc)
+                logger.warning("Cloud AI generate_answer_key failed, queuing worker job: %s", exc)
                 groq_res = None
 
             if groq_res and groq_res.get("reference_text") and groq_res.get("criteria"):
@@ -1307,7 +1307,7 @@ async def generate_answer_key(
                         job_id=None,
                     )
                 except ValueError as exc:
-                    logger.warning("Groq answer key rubric validation failed, queuing worker: %s", exc)
+                    logger.warning("Cloud AI answer key rubric validation failed, queuing worker: %s", exc)
 
     job = await enqueue_job(
         db,

@@ -213,7 +213,7 @@ class AnswerGradeRequest(BaseModel):
 
 
 class AnswerGradeResponse(BaseModel):
-    mode: Literal["inline_groq", "queued_worker", "fallback"]
+    mode: Literal["inline_groq", "inline_xai", "queued_worker", "fallback"]
     answer_id: UUID
     job_id: UUID | None = None
     draft: GradeDraftResponse | None = None

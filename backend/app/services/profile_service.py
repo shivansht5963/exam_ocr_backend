@@ -606,7 +606,7 @@ async def _recompute_student_profile(
                     forbidden_values=forbidden,
                 )
             except Exception as exc:
-                logger.warning("Groq summarize_writing_profile failed, using deterministic fallback: %s", exc)
+                logger.warning("Cloud AI summarize_writing_profile failed, using deterministic fallback: %s", exc)
                 summary_text = None
 
     if not summary_text:

@@ -221,8 +221,8 @@ async def grade_answer(
             answer_id=ans.id,
             answer_revision_id=latest_rev.id,
             answer_key_id=ak.id,
-            model_id=cfg.GROQ_MODEL,
-            prompt_version="groq_rubric_v1",
+            model_id=cfg.cloud_model,
+            prompt_version=f"{cfg.CLOUD_AI_PROVIDER}_rubric_v1",
             criteria_json=[c.model_dump(mode="json") for c in validated.criteria],
             raw_total=validated.raw_total,
             ai_confidence=suggestion.ai_confidence,
@@ -250,7 +250,7 @@ async def grade_answer(
             metadata={
                 "answer_id": str(ans.id),
                 "validation_status": validated.validation_status.value,
-                "model_id": cfg.GROQ_MODEL,
+                "model_id": cfg.cloud_model,
             },
         )
         await db.commit()
@@ -258,7 +258,7 @@ async def grade_answer(
         return (
             200,
             AnswerGradeResponse(
-                mode="inline_groq",
+                mode="inline_xai" if cfg.CLOUD_AI_PROVIDER == "xai" else "inline_groq",
                 answer_id=ans.id,
                 draft=to_grade_draft_response(draft),
             ),

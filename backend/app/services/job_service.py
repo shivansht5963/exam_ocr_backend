@@ -1266,8 +1266,8 @@ async def get_ai_status(
         "queue_depth": queue_depth,
         "queue_by_status": queue_by_status,
         "queue_by_target": queue_by_target,
-        "cloud_ai_enabled": bool(settings.CLOUD_AI_ENABLED),
-        "groq_model": settings.GROQ_MODEL,
+        "cloud_ai_enabled": settings.cloud_configured,
+        "groq_model": settings.cloud_model,
     }
 
 

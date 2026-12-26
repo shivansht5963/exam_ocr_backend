@@ -1,4 +1,4 @@
-"""Anonymized Groq Cloud AI client with strict anti-leak guard and graceful fallback."""
+"""Anonymized Groq and xAI chat client with strict anti-leak guard and graceful fallback."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from shared.schemas import (
 
 logger = logging.getLogger(__name__)
 
+XAI_CHAT_COMPLETIONS_URL = "https://api.x.ai/v1/chat/completions"
 GROQ_CHAT_COMPLETIONS_URL = "https://api.groq.com/openai/v1/chat/completions"
 
 
@@ -49,12 +50,12 @@ def _scrub_and_assert_outbound(
             continue
         if cleaned.lower() in serialized_lower:
             raise ValueError(
-                "Forbidden PII or ground-truth value leaked into outbound Groq prompt."
+                "Forbidden PII or ground-truth value leaked into outbound cloud prompt."
             )
 
 
 class GroqClient:
-    """Async Groq OpenAI-compatible JSON client with strict privacy and fallback guarantees."""
+    """Async OpenAI-compatible JSON client with strict privacy and fallback guarantees."""
 
     def __init__(
         self,
@@ -66,7 +67,7 @@ class GroqClient:
         self._http_client = http_client
 
     def is_available(self) -> bool:
-        return bool(self.settings.CLOUD_AI_ENABLED and self.settings.GROQ_API_KEY.strip())
+        return self.settings.cloud_configured
 
     def _build_chat_payload(
         self,
@@ -78,7 +79,7 @@ class GroqClient:
     ) -> dict[str, Any]:
         assert_no_forbidden_grading_fields(user_payload)
         outbound = {
-            "model": self.settings.GROQ_MODEL,
+            "model": self.settings.cloud_model,
             "temperature": temperature,
             "response_format": {"type": "json_object"},
             "messages": [
@@ -98,14 +99,16 @@ class GroqClient:
         *,
         forbidden_values: list[str] | None = None,
     ) -> dict[str, Any] | None:
-        """Execute outbound Groq chat completion call; return parsed JSON object or None."""
+        """Execute outbound cloud chat completion call; return parsed JSON object or None."""
         # Re-run anti-leak guard right before EVERY outbound HTTP call
         _scrub_and_assert_outbound(outbound, forbidden_values=forbidden_values)
 
         if not self.is_available():
             return None
 
-        api_key = self.settings.GROQ_API_KEY.strip()
+        api_key = self.settings.cloud_key
+        endpoint = (XAI_CHAT_COMPLETIONS_URL if self.settings.CLOUD_AI_PROVIDER == "xai"
+                    else GROQ_CHAT_COMPLETIONS_URL)
         headers = {
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
@@ -114,7 +117,7 @@ class GroqClient:
         try:
             if self._http_client is not None:
                 resp = await self._http_client.post(
-                    GROQ_CHAT_COMPLETIONS_URL,
+                    endpoint,
                     headers=headers,
                     json=outbound,
                     timeout=30.0,
@@ -122,16 +125,16 @@ class GroqClient:
             else:
                 async with httpx.AsyncClient(timeout=30.0) as client:
                     resp = await client.post(
-                        GROQ_CHAT_COMPLETIONS_URL,
+                        endpoint,
                         headers=headers,
                         json=outbound,
                     )
         except (httpx.HTTPError, TimeoutError) as exc:
-            logger.warning("Groq request failed (%s); falling back.", type(exc).__name__)
+            logger.warning("Cloud AI request failed (%s); falling back.", type(exc).__name__)
             return None
 
         if resp.status_code == 429 or resp.status_code >= 500 or resp.status_code != 200:
-            logger.warning("Groq returned HTTP %s; falling back.", resp.status_code)
+            logger.warning("Cloud AI returned HTTP %s; falling back.", resp.status_code)
             return None
 
         try:
@@ -151,7 +154,7 @@ class GroqClient:
             assert_no_forbidden_grading_fields(parsed)
             return parsed
         except (KeyError, IndexError, TypeError, ValueError) as exc:
-            logger.warning("Groq response JSON parse failed (%s); falling back.", type(exc).__name__)
+            logger.warning("Cloud AI response JSON parse failed (%s); falling back.", type(exc).__name__)
             return None
 
     async def grade_answer(
@@ -188,7 +191,7 @@ class GroqClient:
         try:
             return GradingSuggestionContract.model_validate(parsed)
         except Exception as exc:
-            logger.warning("Groq grading contract invalid (%s); falling back.", type(exc).__name__)
+            logger.warning("Cloud AI grading contract invalid (%s); falling back.", type(exc).__name__)
             return None
 
     async def analyze_question_bank(
@@ -198,7 +201,7 @@ class GroqClient:
         extracted_pages: list[dict[str, Any]],
         forbidden_values: list[str] | None = None,
     ) -> dict[str, Any] | None:
-        """Analyze extracted question bank pages via Groq; returns normalized dict or None."""
+        """Analyze extracted question bank pages via the selected provider; returns normalized dict or None."""
         user_payload = {
             "title": title,
             "pages": extracted_pages,
@@ -223,7 +226,7 @@ class GroqClient:
             return None
         summary = parsed.get("summary")
         if not isinstance(summary, dict):
-            summary = {"question_count": len(questions), "source": "groq"}
+            summary = {"question_count": len(questions), "source": self.settings.CLOUD_AI_PROVIDER}
         dup_warnings = parsed.get("duplicate_warnings")
         if not isinstance(dup_warnings, list):
             dup_warnings = []
@@ -243,7 +246,7 @@ class GroqClient:
         mark_step: Decimal,
         forbidden_values: list[str] | None = None,
     ) -> dict[str, Any] | None:
-        """Generate an AI_DRAFT answer key + rubric via Groq; returns dict or None."""
+        """Generate an AI_DRAFT answer key + rubric via the selected provider; returns dict or None."""
         user_payload = {
             "question_label": question_label,
             "prompt_text": prompt_text,
@@ -272,7 +275,7 @@ class GroqClient:
             criteria = [RubricCriterionDef.model_validate(c) for c in raw_criteria]
             validate_rubric_definition(criteria, max_marks, mark_step)
         except Exception as exc:
-            logger.warning("Groq generated invalid rubric (%s); falling back.", type(exc).__name__)
+            logger.warning("Cloud AI generated invalid rubric (%s); falling back.", type(exc).__name__)
             return None
 
         warnings = parsed.get("warnings")
@@ -289,7 +292,7 @@ class GroqClient:
         confusion_pairs: list[dict[str, Any]],
         forbidden_values: list[str] | None = None,
     ) -> str | None:
-        """Summarize anonymized handwriting profile metrics via Groq; returns summary str or None."""
+        """Summarize anonymized handwriting profile metrics via the selected provider; returns summary str or None."""
         user_payload = {
             "verified_samples": verified_samples,
             "confusion_pairs": confusion_pairs,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -27,10 +28,25 @@ class Settings(BaseSettings):
     ENVIRONMENT: str = "development"
     LOG_LEVEL: str = "INFO"
 
-    # Cloud AI (Groq)
+    # An explicit provider keeps the two credentials and model identifiers separate.
     CLOUD_AI_ENABLED: bool = False
+    CLOUD_AI_PROVIDER: Literal["groq", "xai"] = "groq"
+    XAI_API_KEY: str = ""
+    XAI_MODEL: str = ""
     GROQ_API_KEY: str = ""
     GROQ_MODEL: str = "openai/gpt-oss-20b"
+
+    @property
+    def cloud_model(self) -> str:
+        return (self.XAI_MODEL if self.CLOUD_AI_PROVIDER == "xai" else self.GROQ_MODEL).strip()
+
+    @property
+    def cloud_key(self) -> str:
+        return (self.XAI_API_KEY if self.CLOUD_AI_PROVIDER == "xai" else self.GROQ_API_KEY).strip()
+
+    @property
+    def cloud_configured(self) -> bool:
+        return bool(self.CLOUD_AI_ENABLED and self.cloud_model and self.cloud_key)
 
     # Feature flags (safe-off rollout defaults)
     ENABLE_QUESTION_BANKS: bool = False

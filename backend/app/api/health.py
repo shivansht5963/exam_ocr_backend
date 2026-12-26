@@ -36,7 +36,7 @@ async def health_check(
     return HealthResponse(
         status="ok",
         schema_ready=schema_ready,
-        cloud_ai_enabled=bool(settings.CLOUD_AI_ENABLED),
+        cloud_ai_enabled=settings.cloud_configured,
         flags={
             "kaggle_launch_configured": settings.kaggle_launch_configured,
             "kaggle_archive_configured": settings.kaggle_archive_configured,

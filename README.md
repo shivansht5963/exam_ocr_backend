@@ -129,3 +129,13 @@ To run the headless CPU worker locally against a running backend:
 ```powershell
 python -m worker.worker_kaggle --backend-url http://127.0.0.1:8000 --worker-token dev-worker-token-local --once
 ```
+
+## Folio 1.1 processing setup
+
+**Manual path.** In Question banks, choose Type or paste, enter one question per line and review marks before saving. Use Import from bank on a draft of the same subject. Search, select questions or select the entire set. Approve each answer key before publishing. Existing published exams keep their original print layout and scan coordinates.
+
+**Printing.** Use A4 at actual size and keep all four corner squares visible. The v2 form uses 8 mm ruling, an anonymous candidate code and an extra continuation sheet. For automatic alignment select Template first. Upload pages in their printed order. Confirm the candidate and review all suggested marks before release. The 6-bit scanner supports up to 63 pages per paper including the continuation.
+
+**Optional text AI.** Choose one provider on the API service. Groq uses `CLOUD_AI_PROVIDER=groq`, `GROQ_API_KEY` and `GROQ_MODEL`. For xAI Grok use `CLOUD_AI_PROVIDER=xai`, `XAI_API_KEY` and the exact `XAI_MODEL` enabled on that account. Set secrets in the service dashboard. Enable `CLOUD_AI_ENABLED` only after checking privacy, cost and quota. No cross-provider credential fallback occurs. The health flag means the selected configuration is complete. Verify it with a non-sensitive test question. Text AI does not start the image-processing worker.
+
+**Regression check.** From the repository root, set `FOLIO_SAMPLE_DIR` to an existing empty output directory and run `python -m pytest -q backend/tests/test_m3_exams_snapshots_and_print.py -k printed_bank` with both feature flags on. This builds fictional student and teacher PDFs through the API and checks straight and tilted pages through the worker. Keep the confidential teacher PDF separate when distributing papers.
