@@ -1680,6 +1680,8 @@ async def _handle_map_submission_pages_result(
     storage: StorageBackend | None,
 ) -> None:
     parsed = MapPagesResultPayload.model_validate(output)
+    if parsed.submission_id != job.target_entity_id:
+        raise AppError(409, "RESULT_TARGET_MISMATCH", "Page mapping belongs to another submission.")
     sub = await session.scalar(
         select(Submission).where(
             Submission.school_id == job.school_id,
@@ -1705,6 +1707,13 @@ async def _handle_map_submission_pages_result(
         ).all()
     )
     page_by_id = {p.id: p for p in pages}
+
+    if parsed.capture_mode != sub.capture_mode:
+        raise AppError(409, "RESULT_TARGET_MISMATCH", "Capture mode has changed.")
+    for item in [*parsed.alignments, *(span for a in parsed.suggested_answers for span in a.spans)]:
+        page = page_by_id.get(item.page_id)
+        if page is None or page.page_revision != item.page_revision:
+            raise AppError(409, "RESULT_TARGET_MISMATCH", "Unknown or outdated submission page.")
 
     for al in parsed.alignments:
         pg = page_by_id.get(al.page_id)
@@ -1780,8 +1789,6 @@ async def _handle_map_submission_pages_result(
         valid_spans = []
         if sug is not None:
             for sp in sorted(sug.spans, key=lambda x: x.span_order):
-                if sp.page_id not in page_by_id:
-                    continue
                 db_span = AnswerSpan(
                     school_id=job.school_id,
                     answer_id=ans.id,
@@ -1860,7 +1867,12 @@ async def _handle_ocr_handwriting_result(
     storage: StorageBackend | None,
 ) -> None:
     parsed = OcrResultPayload.model_validate(output)
-    answer_id = parsed.answer_id or job.target_entity_id
+    answer_id = job.target_entity_id
+    expected = job.payload_json or {}
+    if (parsed.answer_id is not None and parsed.answer_id != answer_id) or (
+        parsed.text_revision is not None and parsed.text_revision != expected.get("text_revision")
+    ) or (parsed.page_id is not None and str(parsed.page_id) != expected.get("page_id")):
+        raise AppError(409, "RESULT_TARGET_MISMATCH", "OCR result does not match the assigned answer.")
     ans = await session.scalar(
         select(Answer).where(
             Answer.school_id == job.school_id,
@@ -1879,27 +1891,25 @@ async def _handle_ocr_handwriting_result(
     if sub is None:
         raise AppError(404, "SUBMISSION_NOT_FOUND", "Parent submission not found.")
 
-    page_id = parsed.page_id
-    if page_id is None:
-        page_id = await session.scalar(
-            select(AnswerSpan.page_id)
-            .where(AnswerSpan.school_id == job.school_id, AnswerSpan.answer_id == ans.id)
-            .order_by(AnswerSpan.span_order.asc())
-            .limit(1)
-        )
-    if page_id is None:
-        page_id = await session.scalar(
-            select(SubmissionPage.id)
-            .where(
-                SubmissionPage.school_id == job.school_id,
-                SubmissionPage.submission_id == sub.id,
-                SubmissionPage.is_active.is_(True),
-            )
-            .order_by(SubmissionPage.page_number.asc())
-            .limit(1)
-        )
-    if page_id is None:
-        raise AppError(409, "SUBMISSION_PAGE_MISSING", "No submission page found for OcrRun.")
+    # A teacher may have changed the page mapping while OCR was running.
+    # The text revision alone does not identify which pixels were processed.
+    spans = list((await session.scalars(
+        select(AnswerSpan).join(SubmissionPage, SubmissionPage.id == AnswerSpan.page_id).where(
+            AnswerSpan.school_id == job.school_id, AnswerSpan.answer_id == ans.id,
+            AnswerSpan.submission_id == sub.id, SubmissionPage.submission_id == sub.id,
+            SubmissionPage.school_id == job.school_id, SubmissionPage.is_active.is_(True),
+            SubmissionPage.page_revision == AnswerSpan.page_revision,
+        ).order_by(AnswerSpan.span_order)
+    )).all())
+    current = [{"page_id": str(span.page_id), "page_revision": span.page_revision,
+                "span_order": span.span_order, "norm_bbox": span.norm_bbox_json} for span in spans]
+    if (not spans or current != expected.get("spans")
+            or str(spans[0].page_id) != expected.get("page_id")
+            or str(sub.id) != expected.get("submission_id")
+            or sub.revision != expected.get("submission_revision")
+            or sub.state == SubmissionState.APPROVED):
+        raise AppError(409, "STALE_TARGET_REVISION", "The answer mapping changed during OCR.")
+    page_id = spans[0].page_id
 
     ocr_run = OcrRun(
         school_id=job.school_id,

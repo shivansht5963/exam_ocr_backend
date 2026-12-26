@@ -353,6 +353,8 @@ async def _handle_grade_answer_result(
     storage: StorageBackend | None,
 ) -> None:
     suggestion = GradingSuggestionContract.model_validate(output)
+    if suggestion.answer_id != str(job.target_entity_id) or suggestion.text_revision != job.target_revision:
+        raise AppError(409, "RESULT_TARGET_MISMATCH", "Grade belongs to another answer or transcript.")
     ans = await session.scalar(
         select(Answer).where(
             Answer.school_id == job.school_id,

@@ -4,7 +4,7 @@ import csv
 import io
 import shutil
 import subprocess
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import anyio
 import cv2
@@ -92,6 +92,23 @@ async def test_printed_answers_to_released_csv(client, teacher_auth, test_settin
     with httpx.Client(transport=_AsyncClientBridgeTransport(client), base_url="http://testserver") as bridge:
         runner = KaggleWorkerRunner(backend_url="http://testserver", worker_token=test_settings.WORKER_TOKEN,
                                     use_gpu=True, model_manager=manager, http_client=bridge)
+        original_submit = runner.submit_result
+
+        def verify_result_binding(job_id, lease_token, output):
+            if "suggested_answers" in output:
+                fields = {"submission_id": str(uuid4())}
+            elif "raw_text" in output:
+                fields = {"answer_id": str(uuid4()), "page_id": str(uuid4()), "text_revision": 999}
+            else:
+                fields = {"answer_id": str(uuid4()), "text_revision": 999}
+            for field, bad_value in fields.items():
+                with pytest.raises(httpx.HTTPStatusError) as exc:
+                    original_submit(job_id, lease_token, {**output, field: bad_value})
+                assert exc.value.response.status_code == 409
+                assert "RESULT_TARGET_MISMATCH" in exc.value.response.text
+            return original_submit(job_id, lease_token, output)
+
+        runner.submit_result = verify_result_binding
         try:
             for _ in range(3):
                 assert await anyio.to_thread.run_sync(runner.run_once)
