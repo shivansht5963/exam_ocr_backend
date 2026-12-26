@@ -17,12 +17,18 @@ class OCRProfile(BaseModel):
     OCR_MAX_NEW_TOKENS: int = Field(1024, ge=64, le=4096)
     OCR_LOAD_4BIT: bool = True
     OCR_ML_COMMIT: str = Field("5e228eed5175bb9cd874d27fb97aad0aac8112dd", pattern=r"^[0-9a-f]{40}$")
+    OCR_RUNTIME_KERNEL: str = Field("", max_length=95)
+    OCR_RUNTIME_SHA256: str = Field("", pattern=r"^([0-9a-f]{64})?$")
     OCR_IDLE_SECONDS: int = Field(180, ge=30, le=1800)
     OCR_RUN_SECONDS: int = Field(7200, ge=600, le=10800)
 
     @model_validator(mode="after")
     def safe_manifest(self):
         import re
+        if self.OCR_RUNTIME_KERNEL or self.OCR_RUNTIME_SHA256:
+            if not (re.fullmatch(r"[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+", self.OCR_RUNTIME_KERNEL)
+                    and self.OCR_RUNTIME_SHA256 and self.OCR_BASE_REVISION):
+                raise ValueError("A cached runtime requires a kernel, checksum and pinned base revision.")
         if self.OCR_ADAPTER_DATASET == "off":
             if self.OCR_ADAPTER_SHA256 or self.OCR_ADAPTER_SUBDIR:
                 raise ValueError("Clear adapter path and checksum for base-only OCR.")

@@ -19,3 +19,36 @@ def test_rendered_worker(tmp_path, adapter):
     compile(source, "worker", "exec")
     assert "secret-test-only" not in source and "GROQ_API_KEY" not in source
     assert "a" * 40 in source and "org/m2" in source and "exam-ocr-8b-model" not in source
+
+
+def test_prepared_runtime_pins_code_and_weights(tmp_path):
+    import hashlib
+    import sys
+    import tarfile
+    from worker.runtime_cache import activate
+
+    folder = tmp_path / "folio-cache"
+    weights = folder / "weights"
+    weights.mkdir(parents=True)
+    (weights / "model.safetensors").write_bytes(b"test")
+    runtime = folder / "runtime.tar"
+    with tarfile.open(runtime, "w") as tar:
+        tar.add(weights / "model.safetensors", arcname="example")
+    settings = Settings(OCR_RUNTIME_KERNEL="org/private-runtime", OCR_BASE_REVISION="a"*40,
+                        OCR_RUNTIME_SHA256=hashlib.sha256(runtime.read_bytes()).hexdigest())
+    manifest = {"files": {"model.safetensors": 4}, "python": list(sys.version_info[:2]),
+                "base": settings.OCR_BASE_MODEL, "revision": settings.OCR_BASE_REVISION}
+    (folder / "folio-runtime.json").write_text(json.dumps(manifest))
+    render_worker(tmp_path / "worker", "c"*40, settings)
+    meta = json.loads((tmp_path / "worker/kernel-metadata.json").read_text())
+    assert meta["kernel_sources"] == ["org/private-runtime"]
+    env = settings.worker_env()
+    dest = tmp_path / "runtime"
+    assert activate(env, dest, tmp_path)["HF_HUB_OFFLINE"] == "1"
+    assert (dest / "example").read_bytes() == b"test"
+    with pytest.raises(ValueError, match="revision mismatch"):
+        activate(dict(env, OCR_BASE_REVISION="c"*40), dest, tmp_path)
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        activate(dict(env, OCR_RUNTIME_SHA256="b"*64), dest, tmp_path)
+    with pytest.raises(ValueError):
+        Settings(OCR_RUNTIME_KERNEL="org/runtime", OCR_RUNTIME_SHA256="")

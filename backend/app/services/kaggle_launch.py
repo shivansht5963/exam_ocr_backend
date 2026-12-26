@@ -35,6 +35,7 @@ def render_worker(folder: Path, revision: str, profile: OCRProfile):
         raise ValueError("Invalid worker metadata")
     adapter = profile.OCR_ADAPTER_DATASET
     meta["dataset_sources"] = [] if adapter == "off" else [adapter]
+    meta["kernel_sources"] = [profile.OCR_RUNTIME_KERNEL] if profile.OCR_RUNTIME_KERNEL else []
     manifest.write_text(json.dumps(meta))
     notebook = folder / meta["code_file"]
     nb = json.loads(notebook.read_text())
@@ -61,7 +62,7 @@ def launch(settings) -> str:
         folder = Path(work)
         render_worker(folder, settings.RAILWAY_GIT_COMMIT_SHA, settings)
         result = api.kernels_push(work, timeout=str(settings.OCR_RUN_SECONDS), acc="NvidiaTeslaT4")
-        if not result or result.error or result.invalidDatasetSources:
+        if not result or result.error or result.invalidDatasetSources or getattr(result, "invalidKernelSources", []):
             raise RuntimeError("Notebook launch failed")
     return "Kaggle accepted the GPU run. The worker will connect after setup."
 

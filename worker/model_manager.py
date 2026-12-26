@@ -257,21 +257,39 @@ class ModelManager:
         if self._model is not None:
             return self._model, self._processor
 
-        from unsloth import FastVisionModel  # type: ignore[import-not-found]
-        from peft import PeftModel  # type: ignore[import-not-found]
-
+        cached = os.environ.get("FOLIO_LOCAL_WEIGHTS")
         adapter_src = self._resolve_adapter_source()
-        load_target = self.base_model_id
-        model, processor = FastVisionModel.from_pretrained(
-            load_target,
-            load_in_4bit=self.profile.OCR_LOAD_4BIT if self.profile else True,
-            **({"revision": self.profile.OCR_BASE_REVISION}
-               if self.profile and self.profile.OCR_BASE_REVISION else {}),
-            use_gradient_checkpointing=False,
-        )
+        if cached:
+            import torch
+            from transformers import AutoModelForImageTextToText, AutoProcessor, BitsAndBytesConfig
+            config = json.loads((Path(cached) / "config.json").read_text())
+            quant = config.get("quantization_config", {})
+            if self.profile and bool(quant.get("load_in_4bit")) != self.profile.OCR_LOAD_4BIT:
+                raise ValueError("Cached quantization does not match OCR_LOAD_4BIT")
+            kwargs = {}
+            if quant.get("load_in_4bit"):
+                kwargs["quantization_config"] = BitsAndBytesConfig.from_dict(
+                    {**quant, "bnb_4bit_compute_dtype": "float16"})
+            processor = AutoProcessor.from_pretrained(cached, local_files_only=True, trust_remote_code=False)
+            model = AutoModelForImageTextToText.from_pretrained(
+                cached, local_files_only=True, trust_remote_code=False,
+                device_map={"": 0}, dtype=torch.float16, **kwargs)
+        else:
+            from unsloth import FastVisionModel
+            model, processor = FastVisionModel.from_pretrained(
+                self.base_model_id,
+                load_in_4bit=self.profile.OCR_LOAD_4BIT if self.profile else True,
+                **({"revision": self.profile.OCR_BASE_REVISION}
+                   if self.profile and self.profile.OCR_BASE_REVISION else {}),
+                use_gradient_checkpointing=False,
+            )
         if adapter_src:
+            from peft import PeftModel
             model = PeftModel.from_pretrained(model, adapter_src)
-        FastVisionModel.for_inference(model)
+        if cached:
+            model.eval()
+        else:
+            FastVisionModel.for_inference(model)
         self._model = model
         self._processor = processor
         return self._model, self._processor
