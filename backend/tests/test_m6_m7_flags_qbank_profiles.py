@@ -1008,3 +1008,42 @@ async def test_m6_m7_cloud_groq_integration_and_429_fallback(
             assert "Student 101" not in all_groq_str
             assert "DEMO-101" not in all_groq_str
             assert "Demo Public School" not in all_groq_str
+
+
+async def test_manual_bank_import_all_preserves_order_and_requires_review(client, teacher_auth):
+    token = teacher_auth["access_token"]
+    headers = auth_headers(token)
+    class_id, subject, _ = await _get_teacher_context(client, token)
+    base = {"title": "Unit quiz", "subject_id": subject}
+    for prompts in ([], ["  "], ["One", " One "], ["x" * 4001]):
+        invalid = await client.post("/v1/question-banks", headers=headers, json={**base, "prompts": prompts})
+        assert invalid.status_code == 422
+    prompts = [f"Explain concept {n}." for n in range(1, 13)]
+    created = await client.post("/v1/question-banks", headers=headers, json={**base, "prompts": prompts})
+    assert created.status_code == 201, created.text
+    bank = created.json()
+    assert bank["status"] == "REVIEW" and not bank["files"]
+    assert [q["prompt_text"] for q in bank["questions"]] == prompts
+    exam = await client.post("/v1/exams", headers=headers, json={
+        **base, "class_id": class_id, "capture_mode": "TEMPLATE_FIRST",
+    })
+    assert exam.status_code == 201
+    path = f"/v1/exams/{exam.json()['id']}/import-questions"
+    ids = [q["question_version_id"] for q in bank["questions"]]
+
+    async def submit(selected):
+        return await client.post(path, headers=headers, json={"question_version_ids": selected})
+
+    assert (await submit(ids)).status_code == 409
+    saved = await client.post(f"/v1/question-banks/{bank['id']}/save", headers=headers,
+                              json={"questions": [{"question_id": bank["questions"][0]["question_id"],
+                                                  "max_marks": "4.00"}]})
+    assert saved.status_code == 200
+    assert (await submit(ids)).status_code == 409
+    current = [q["question_version_id"] for q in saved.json()["questions"]]
+    assert (await submit(current + current[:1])).status_code == 422
+    imported = await submit(current)
+    assert imported.status_code == 201, imported.text
+    assert [q["prompt_text"] for q in imported.json()["questions"]] == prompts
+    assert imported.json()["exam_total_marks"] == "26.0"
+    assert (await submit(current)).status_code == 409

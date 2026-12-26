@@ -401,6 +401,14 @@ async def create_question_bank(
             )
         )
 
+    if payload.prompts:
+        await _materialize_bank_questions(
+            db, bank=bank,
+            raw_questions=[{"prompt_text": prompt} for prompt in payload.prompts],
+            summary={"source": "teacher", "question_count": len(payload.prompts)},
+            duplicate_warnings=[],
+        )
+
     await write_audit_log(
         db,
         school_id=school_id,
@@ -410,7 +418,8 @@ async def create_question_bank(
         resource_type="question_banks",
         resource_id=bank.id,
         request_id=request_id,
-        metadata={"file_count": len(media_objs), "subject_id": str(payload.subject_id)},
+        metadata={"file_count": len(media_objs), "prompt_count": len(payload.prompts),
+                  "subject_id": str(payload.subject_id)},
     )
     await db.commit()
     await db.refresh(bank)
@@ -965,6 +974,10 @@ async def import_questions_to_exam(
     if draft_version is None:
         raise AppError(409, "EXAM_VERSION_MISSING", "Draft exam version not found.")
 
+    if len(set(payload.question_version_ids)) != len(payload.question_version_ids):
+        raise AppError(422, "DUPLICATE_QUESTION", "Select each question once.")
+
+    banks: dict[UUID, QuestionBank] = {}
     qvs = list(
         (
             await db.scalars(
@@ -997,6 +1010,16 @@ async def import_questions_to_exam(
             await _verify_question_access(
                 db, school_id=school_id, teacher=teacher, question=q
             )
+        if q.question_bank_id:
+            if q.question_bank_id not in banks:
+                banks[q.question_bank_id] = await _get_bank_with_access(
+                    db, school_id=school_id, teacher=teacher, bank_id=q.question_bank_id
+                )
+            bank = banks[q.question_bank_id]
+            if bank.subject_id != exam.subject_id:
+                raise AppError(422, "SUBJECT_MISMATCH", "Select a question from the exam subject.")
+            if not bank.is_saved or not qv.is_bank_approved or q.current_version_id != qv.id:
+                raise AppError(409, "QUESTION_NOT_READY", "Import the latest saved and reviewed question.")
         ordered_qvs.append(qv)
 
     existing_eqs = list(
@@ -1011,6 +1034,8 @@ async def import_questions_to_exam(
             )
         ).all()
     )
+    if {eq.source_question_version_id for eq in existing_eqs}.intersection(payload.question_version_ids):
+        raise AppError(409, "ALREADY_IMPORTED", "One or more selected questions are already in this exam.")
     used_labels = {eq.label.strip().lower() for eq in existing_eqs}
     next_order = max((eq.display_order for eq in existing_eqs), default=0) + 1
 

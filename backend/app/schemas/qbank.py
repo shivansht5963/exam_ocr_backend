@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from backend.app.schemas.exams import AnswerKeyResponse, ExamQuestionResponse
 from shared.schemas import DecimalMark
@@ -15,8 +15,21 @@ from shared.schemas import DecimalMark
 class QuestionBankCreateRequest(BaseModel):
     subject_id: UUID
     title: str = Field(min_length=1, max_length=255)
-    media_ids: list[UUID] = Field(min_length=1)
+    media_ids: list[UUID] = Field(default_factory=list)
+    prompts: list[str] = Field(default_factory=list, max_length=100)
     source_types: list[Literal["DIGITAL_PDF", "SCAN_IMAGE"]] | None = None
+
+    @model_validator(mode="after")
+    def validate_source(self):
+        self.title = self.title.strip()
+        if not self.title or bool(self.media_ids) == bool(self.prompts):
+            raise ValueError("Provide a title and either files or questions.")
+        self.prompts = [p.strip() for p in self.prompts]
+        if any(not p or len(p) > 4000 for p in self.prompts):
+            raise ValueError("Each prompt must contain 1 to 4000 characters.")
+        if len(set(self.prompts)) != len(self.prompts):
+            raise ValueError("Remove duplicate questions before creating the bank.")
+        return self
 
 
 class BankFileResponse(BaseModel):
