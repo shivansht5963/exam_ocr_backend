@@ -111,6 +111,10 @@ class StorageBackend(ABC):
     def presign_get(self, key: str, expires_in: int = 300) -> str:
         """Generate a short-lived signed GET URL."""
 
+    def presign_review(self, key: str, expires_in: int = 300) -> str:
+        """Read-only preview URL for the teacher review screen."""
+        return self.presign_get(key, expires_in=expires_in)
+
 
 class LocalObjectStorageBackend(StorageBackend):
     """Local filesystem storage using HMAC-SHA256 signed /v1/storage/local/{token} URLs."""
@@ -231,6 +235,17 @@ class LocalObjectStorageBackend(StorageBackend):
     def presign_get(self, key: str, expires_in: int = 300) -> str:
         self.resolve_safe(key)
         exp = int((datetime.now(timezone.utc) + timedelta(seconds=expires_in)).timestamp())
+        return self._signed_read(key, exp)
+
+    def presign_review(self, key: str, expires_in: int = 300) -> str:
+        # Avoid restarting an in-flight page download with each 2.5 s status poll.
+        # Round down so no preview outlives the configured lifetime.
+        self.resolve_safe(key)
+        now = int(datetime.now(timezone.utc).timestamp())
+        interval = max(1, min(60, expires_in // 4))
+        return self._signed_read(key, now - now % interval + expires_in)
+
+    def _signed_read(self, key: str, exp: int) -> str:
         token = sign_storage_token(
             {
                 "bucket": self.bucket_name,

@@ -919,12 +919,12 @@ async def _load_submission_detail(
         raw_m = media_by_id.get(p.raw_media_id)
         clean_m = media_by_id.get(p.clean_media_id) if p.clean_media_id else None
         raw_url = (
-            storage.presign_get(raw_m.final_key, expires_in=ttl)
+            storage.presign_review(raw_m.final_key, expires_in=ttl)
             if raw_m and raw_m.lifecycle_state == MediaLifecycleState.READY and raw_m.final_key
             else None
         )
         clean_url = (
-            storage.presign_get(clean_m.final_key, expires_in=ttl)
+            storage.presign_review(clean_m.final_key, expires_in=ttl)
             if clean_m and clean_m.lifecycle_state == MediaLifecycleState.READY and clean_m.final_key
             else None
         )
