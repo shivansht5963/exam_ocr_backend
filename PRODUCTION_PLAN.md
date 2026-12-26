@@ -28,3 +28,25 @@ Use two teachers, two Android devices including an older phone, Chrome PWA and 1
 Require zero missing, duplicated or misassigned pages, zero unauthorized reads or premature releases and exact agreement of exported rows, totals and absences with approved results. Keep automated suggestions in review until teachers agree on acceptable accuracy and turnaround for each language. A failed integrity check stops the pilot. Preserve anonymized diagnostics, fix and repeat.
 
 Before admitting real data, replace demo access with named accounts, protect signing and encryption keys, test restoring PostgreSQL and archived media in isolation, check quota headroom, and agree on deletion, incident response and who monitors failed jobs. Keep the last tested release pinned for rollback. If GPU fails, pause automatic processing and use supervised manual marking.
+
+## First phone rehearsal
+
+Use the demo school only. Start on the web in Chrome if the APK download is blocked. Use an ordinary paper, one 2-mark question and fictional roll 101. First make a manual release with rolls 102 and 103 absent. Repeat in a new exam through **Inbox → Start Processing** after configuring the worker. The two CSV files should agree on marks and attendance.
+
+**Question** — What do plants use sunlight to make?
+
+**Rubric** — Award 2 for glucose or an approved equivalent, otherwise 0. Handwrite “Q1. Plants use sunlight to make glucose.” on a clean page. Take a photo, then repeat with a shadow. For a negative control, use a new exam with “Q1. Plants make rocks.” Never change the key after reading the output. A blank page should be flagged for review.
+
+| Check | Expected | Actual |
+| --- | --- | --- |
+| Login and roster | Teacher sees the assigned class | |
+| Camera deny and retry | No lost draft, one saved page | |
+| Upload interrupted | Recovery after reconnect, no duplicate submission | |
+| Mapping | Roll 101, Q1, correct photo and crop | |
+| Transcript | “glucose” preserved, no invented content | |
+| Suggested mark | 2 for correct, 0 for negative control | |
+| Approval | Only a teacher can release reviewed marks | |
+| Export | Exactly 3 rows, 101 present, 102 and 103 absent with empty marks | |
+| Restart | Approved result and scan still accessible | |
+
+Record phone model, OS, build, anonymous exam code, network, time to first result and corrections. Exclude names, photos, passwords and signed URLs from bug reports. Stop the test immediately for any wrong-student page, missing submission or mismatch in released marks.
