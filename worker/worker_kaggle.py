@@ -159,6 +159,41 @@ def _crop_by_norm_bbox(image_path: Path, norm_bbox: dict[str, Any], dest_path: P
     return dest_path
 
 
+def _span_urls(job: JobClaimPayload) -> list[str]:
+    """Resolve every span before downloading any page. Never borrow another page."""
+    pages = job.payload.get("pages") or []
+    by_id = {str(p["page_id"]): p for p in pages if p.get("page_id")}
+    if len(by_id) != len(pages):
+        raise WorkerTaskError("INVALID_OCR_INPUT", "Ambiguous OCR page list.", retryable=False)
+    resolved = []
+    for span in job.payload["spans"]:
+        pid = str(span.get("page_id") or "")
+        page = by_id.get(pid, {})
+        if not pid or (pages and not page) or (
+            "page_revision" in span and "page_revision" in page
+            and span["page_revision"] != page["page_revision"]
+        ):
+            raise WorkerTaskError("INVALID_OCR_INPUT", "Unknown or stale OCR page.", retryable=False)
+        keys = [pid]
+        if page.get("media_id"):
+            keys.append(str(page["media_id"]))
+        urls = {job.download_urls[k] for k in keys if job.download_urls.get(k)}
+        if len(urls) != 1:
+            raise WorkerTaskError("MISSING_OCR_INPUT", "Missing or conflicting OCR page URLs.", retryable=False)
+        resolved.append(urls.pop())
+    return resolved
+
+
+def _single_input(urls: dict[str, str], *aliases: str) -> str:
+    for key in aliases:
+        if urls.get(key):
+            return urls[key]
+    unique = set(filter(None, urls.values()))
+    if len(unique) != 1:
+        raise WorkerTaskError("MISSING_OCR_INPUT", "Missing or ambiguous OCR input.", retryable=False)
+    return unique.pop()
+
+
 class KaggleWorkerRunner:
     """Pull-based HTTPS worker driving CPU and GPU/VLM tasks with 30s heartbeats."""
 
@@ -452,12 +487,8 @@ class KaggleWorkerRunner:
         spans = payload.get("spans") or []
         crop_paths: list[Path] = []
 
-        if spans and job.download_urls:
-            for idx, span in enumerate(spans):
-                pid = str(span.get("page_id", ""))
-                url = job.download_urls.get(pid) or next(iter(job.download_urls.values()), None)
-                if not url:
-                    continue
+        if spans:
+            for idx, (span, url) in enumerate(zip(spans, _span_urls(job), strict=True)):
                 raw_page = work_dir / f"span_page_{idx}.png"
                 self.download_signed(url, raw_page)
                 nb = span.get("norm_bbox")
@@ -468,12 +499,7 @@ class KaggleWorkerRunner:
                 else:
                     crop_paths.append(raw_page)
         elif job.download_urls:
-            url = (
-                job.download_urls.get("crop")
-                or job.download_urls.get("page")
-                or job.download_urls.get("source")
-                or next(iter(job.download_urls.values()))
-            )
+            url = _single_input(job.download_urls, "crop", "page", "source")
             raw_img = work_dir / "ocr_input.png"
             self.download_signed(url, raw_img)
             if payload.get("norm_bbox"):
@@ -523,14 +549,7 @@ class KaggleWorkerRunner:
     def _run_gpu_printed_scan_ocr(self, job: JobClaimPayload, work_dir: Path) -> dict[str, Any]:
         assert self.model_manager is not None
         payload = job.payload
-        url = (
-            job.download_urls.get("source")
-            or job.download_urls.get("page")
-            or next(iter(job.download_urls.values()), None)
-        )
-        if not url:
-            raise WorkerTaskError("MISSING_OCR_INPUT", "No image URL provided for printed scan OCR.", retryable=False)
-
+        url = _single_input(job.download_urls, "source", "page")
         img_path = work_dir / "printed_scan.png"
         self.download_signed(url, img_path)
         res = self.model_manager.transcribe_printed_scan(img_path)

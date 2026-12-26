@@ -216,7 +216,6 @@ def handle_map_submission_pages(
                 job.download_urls.get(str(page_id))
                 or job.download_urls.get(media_id)
                 or job.download_urls.get(f"page_{page_num}")
-                or _first_url(job.download_urls, (str(page_id), media_id))
             )
             page_expected_boxes = _extract_template_boxes(template_layout, page_number=page_num)
             if not url:

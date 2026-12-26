@@ -587,3 +587,39 @@ def test_cold_start_disables_handwriting_adapter_before_base_inference(first_tas
         manager.run_text_json("Return JSON")
     assert model.observed_during_inference == [False]
     assert model.adapter_enabled is True
+
+
+@pytest.mark.parametrize("fault", ["missing", "conflict", "stale", "unknown", "duplicate", "none"])
+def test_span_page_binding_before_download(tmp_path, monkeypatch, fault):
+    from worker.cpu_verifier import WorkerTaskError
+    from worker.worker_kaggle import _span_urls
+
+    pages = [{"page_id": str(uuid4()), "media_id": str(uuid4()), "page_revision": 2} for _ in range(2)]
+    spans = [{"page_id": p["page_id"], "page_revision": 2} for p in reversed(pages)]
+    urls = {pages[0]["page_id"]: "first", pages[1]["media_id"]: "second"}
+    if fault == "missing":
+        del urls[pages[0]["page_id"]]
+    elif fault == "conflict":
+        urls[pages[1]["page_id"]] = "first"
+    elif fault == "stale":
+        spans[1]["page_revision"] = 1
+    elif fault == "unknown":
+        spans[1]["page_id"] = str(uuid4())
+    elif fault == "duplicate":
+        pages.append(pages[0])
+    job = JobClaimPayload(
+        job_id=uuid4(), school_id=uuid4(), kind=TaskKind.OCR_HANDWRITING,
+        target_queue=TargetQueue.KAGGLE_GPU, attempt=1, lease_token="test",
+        lease_until=datetime.now(timezone.utc) + timedelta(minutes=2),
+        payload={"pages": pages, "spans": spans}, download_urls=urls,
+    )
+    if fault == "none":
+        assert _span_urls(job) == ["second", "first"]
+        return
+    runner = KaggleWorkerRunner(backend_url="http://testserver", worker_token="test", use_gpu=True)
+    monkeypatch.setattr(runner, "download_signed", lambda *_: pytest.fail("unexpected download"))
+    try:
+        with pytest.raises(WorkerTaskError, match="OCR"):
+            runner._run_gpu_handwriting_ocr(job, tmp_path)
+    finally:
+        runner.close()
