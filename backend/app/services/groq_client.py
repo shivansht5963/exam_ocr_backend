@@ -27,6 +27,25 @@ XAI_CHAT_COMPLETIONS_URL = "https://api.x.ai/v1/chat/completions"
 GROQ_CHAT_COMPLETIONS_URL = "https://api.groq.com/openai/v1/chat/completions"
 
 
+def _grade_format() -> dict[str, Any]:
+    """Groq GPT-OSS strict mode requires all fields and closed objects at every level."""
+    def obj(**fields):
+        return {"type": "object", "properties": fields,
+                "required": list(fields), "additionalProperties": False}
+
+    string = {"type": "string"}
+    number = {"type": "number"}
+    integer = {"type": "integer"}
+    schema = obj(
+        answer_id=string, text_revision=integer, key_version=integer,
+        criteria={"type": "array", "items": obj(id=string, marks=number, evidence=string)},
+        warnings={"type": "array", "items": string}, ai_confidence=number, reasoning=string,
+    )
+    return {"type": "json_schema", "json_schema": {
+        "name": "folio_grade", "strict": True, "schema": schema,
+    }}
+
+
 def _scrub_and_assert_outbound(
     payload: dict[str, Any],
     *,
@@ -171,6 +190,10 @@ class GroqClient:
             "You are an impartial exam rubric grader. Score strictly using the provided "
             "rubric criteria and mark_step. For every criterion receiving marks > 0, you MUST "
             "quote an exact verbatim substring from transcript_text in `evidence`. "
+            "Use ONE continuous quote per criterion, as a single string, keeping original "
+            "line breaks. Use an empty string for zero marks. Award partial credit for each "
+            "independent part of a criterion. Copy answer_id, text_revision, key_version and "
+            "criterion IDs exactly. ai_confidence must be a number from 0 to 1. "
             "Return ONLY a JSON object matching: "
             "{answer_id, text_revision, key_version, criteria: [{id, marks, evidence}], "
             "warnings: [str], ai_confidence: float, reasoning: str}."
@@ -180,6 +203,10 @@ class GroqClient:
             user_payload=req_dict,
             forbidden_values=forbidden_values,
         )
+        if self.settings.CLOUD_AI_PROVIDER == "groq" and self.settings.cloud_model in {
+            "openai/gpt-oss-20b", "openai/gpt-oss-120b",
+        }:
+            outbound["response_format"] = _grade_format()
         parsed = await self._post_json(outbound, forbidden_values=forbidden_values)
         if parsed is None:
             return None
