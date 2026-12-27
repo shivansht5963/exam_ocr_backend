@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import shutil
 import tempfile
@@ -118,6 +119,30 @@ async def start(db, principal, settings, request_id):
 def _remote_state():
     from kaggle import api
     return api.kernels_status(KERNEL).status.name
+
+
+async def check_connection(session_maker, settings):
+    """Verify both sides of server configuration without launching a run or claiming jobs."""
+    log = logging.getLogger(__name__)
+    try:
+        async with session_maker() as session:
+            registered = await session.scalar(select(Worker.id).where(
+                Worker.is_active.is_(True),
+                Worker.token_hash == (settings.WORKER_TOKEN_HASH or hash_token(settings.WORKER_TOKEN)),
+            ).limit(1))
+        if registered is None:
+            log.warning("Folio worker check failed: no matching active registration")
+            return False
+        state = await asyncio.wait_for(asyncio.to_thread(_remote_state), timeout=15)
+        if state not in ACTIVE | {"COMPLETE", "ERROR", "CANCEL_ACKNOWLEDGED", "NEW_SCRIPT"}:
+            log.warning("Folio worker check failed: unknown notebook state")
+            return False
+    except (Exception, SystemExit) as exc:
+        # The SDK can include request credentials and URLs in its exception message.
+        log.warning("Folio worker check unavailable (%s)", type(exc).__name__)
+        return False
+    log.info("Folio worker check passed: registration matched and private notebook accessible")
+    return True
 
 
 _state_lock = asyncio.Lock()

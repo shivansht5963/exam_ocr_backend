@@ -52,3 +52,23 @@ def test_prepared_runtime_pins_code_and_weights(tmp_path):
         activate(dict(env, OCR_RUNTIME_SHA256="b"*64), dest, tmp_path)
     with pytest.raises(ValueError):
         Settings(OCR_RUNTIME_KERNEL="org/runtime", OCR_RUNTIME_SHA256="")
+
+
+@pytest.mark.anyio
+async def test_connection_check_only_reads_and_redacts(monkeypatch, caplog):
+    from unittest.mock import AsyncMock, MagicMock
+    from backend.app.services import kaggle_launch
+
+    session = AsyncMock()
+    session.__aenter__.return_value = session
+    remote = MagicMock(return_value="COMPLETE")
+    monkeypatch.setattr(kaggle_launch, "_remote_state", remote)
+    session.scalar.return_value = None
+    assert not await kaggle_launch.check_connection(lambda: session, Settings())
+    remote.assert_not_called()
+    session.scalar.return_value = "worker"
+    assert await kaggle_launch.check_connection(lambda: session, Settings())
+    remote.side_effect = SystemExit("sensitive-sdk-message")
+    assert not await kaggle_launch.check_connection(lambda: session, Settings())
+    assert "sensitive-sdk-message" not in caplog.text
+    session.commit.assert_not_called()
