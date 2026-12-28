@@ -180,3 +180,21 @@ polls within five seconds while warm and makes a final claim before exiting.
 Exact single-page ordinary-paper segments can be reused once within five minutes
 in that process. Changed or unclear mappings require a fresh crop read. Inspect
 the transcript before grading. Teachers still control approval and release.
+
+### Three-submission integration test
+
+The optional command `python -m scripts.verify_processing RUN_ID` runs **once**
+inside the API environment after startup. Supply a unique lowercase run ID of
+5–40 letters, digits and hyphens. The tool calls the normal HTTP endpoints on
+loopback using PORT and the demo teacher login configured on that server.
+Only use it for the seeded demo school with an empty queue, approved free GPU
+quota, an approved Groq configuration and the private synthetic handwriting
+fixture. It creates a labelled exam in Class 10-A and publishes test results
+for the three demo identities. Do not run it against real classes.
+
+The test makes one launch request, submits two more copies of the same synthetic
+page to the warm worker, checks all six transcripts and Groq scores, then
+verifies approval and CSV totals. This tests routing and reuse with identical
+input. Accuracy on different handwriting requires additional samples. A failed
+check leaves the labelled test exam available for inspection. Logs use the
+FolioPilot prefix and omit credentials, paper contents and student names.
