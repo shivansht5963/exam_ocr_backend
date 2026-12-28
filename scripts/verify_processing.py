@@ -29,6 +29,30 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
+def check_kaggle():
+    """Diagnose SDK authorization using its own introspection endpoint, never print identity or secrets."""
+    from kaggle import api
+    from kagglesdk.security.types.oauth_service import IntrospectTokenRequest
+    raw = os.environ.get("KAGGLE_API_TOKEN", "")
+    if not re.fullmatch("KGAT_[a-fA-F0-9]{32}", raw.strip()):
+        note("credential", "check-format")
+        return
+    with api.build_kaggle_client() as connection:
+        request = IntrospectTokenRequest()
+        request.token = raw.strip()
+        try:
+            status = connection.security.oauth_client.introspect_token(request)
+        except Exception as error:
+            note("credential", "http", getattr(getattr(error, "response", None), "status_code", None))
+            return
+        if not status.active:
+            note("credential", "inactive")
+        elif status.username != "shivanshtiwari907":
+            note("credential", "owner-mismatch")
+        else:
+            note("credential", "active", "trim-needed" if raw.strip() != raw else "clean")
+
+
 def fixture():
     from kaggle import api
     with tempfile.TemporaryDirectory() as folder:
@@ -155,14 +179,23 @@ class Pilot:
         self.stage = "login"
         self.session = self.call("/auth/login", dict(email="teacher@demo.school", school_slug="demo-school",
                                                      password=os.environ["SEED_TEACHER_PASSWORD"]))
-        self.stage = "demo"
+        self.stage = "assignment"
         me = self.call("/me")
-        assignment, = [c for c in me["classes"] if c["class_name"] == "Class 10-A"
-                       and c["subject_name"] == "Computer Science" and c["term"] == "2026-T1"]
+        matches = [c for c in me["classes"] if c["class_name"] == "Class 10-A"
+                   and c["subject_name"] == "Computer Science" and c["term"] == "2026-T1"]
         status = self.call("/ai/status")
+        note("preflight", "demo-classes", len(matches), "queued", status["queue_depth"],
+             "online", status["workers_online"], "grading", status["cloud_ai_enabled"])
+        if "--check" in sys.argv:
+            self.stage = "credential"
+            check_kaggle()
+            return
+        assignment, = matches
+        self.stage = "queue"
         require(status["queue_depth"] == 0 and status["cloud_ai_enabled"], "busy")
         require(status["launch_state"] == "idle" and self.call("/health")["flags"]["kaggle_launch_configured"],
                 "unconfigured")
+        self.stage = "duplicates"
         listing = self.call("/exams?limit=200")
         require(not listing.get("next_cursor") and not any(e["title"] == self.title for e in listing["items"]),
                 "existing")
