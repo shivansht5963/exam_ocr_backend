@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import shutil
+import secrets
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -18,14 +19,14 @@ from backend.app.core.security import hash_token
 from backend.app.db.models import AuditLog, Worker
 from backend.app.services.audit_service import write_audit_log
 from backend.app.services.job_service import get_ai_status
+from backend.app.services.worker_session import KERNEL, SessionRun
 
-KERNEL = "shivanshtiwari907/ml-lite-exam-worker"
 FOLDER = Path(__file__).resolve().parents[3] / "worker/kaggle"
 ACTIVE = {"QUEUED", "RUNNING", "CANCEL_REQUESTED"}
 PENDING = "Kaggle is already starting or running. Watch the queue for updates."
 
 
-def render_worker(folder: Path, revision: str, profile: OCRProfile):
+def render_worker(folder: Path, revision: str, profile: OCRProfile, *, run_id=None):
     """Pin the worker source and attach only the selected weights. Never serialize backend settings."""
     if revision and not re.fullmatch("[0-9a-f]{40}", revision):
         raise ValueError("Invalid deployment revision")
@@ -46,12 +47,18 @@ def render_worker(folder: Path, revision: str, profile: OCRProfile):
     if lines.count(marker) != 1 or lines.count(checkout) != 1:
         raise ValueError("Unrecognized worker template")
     lines[lines.index(marker)] = "profile = " + repr(profile.worker_env()) + "\n"
+    if run_id:
+        origin = profile.KAGGLE_SESSION_ORIGIN
+        if not re.fullmatch("https://[A-Za-z0-9.-]+", origin) or not re.fullmatch("[0-9a-f]{32}", run_id):
+            raise ValueError("Invalid session configuration")
+        index = lines.index("connection = None  # FOLIO_SESSION\n")
+        lines[index] = "connection = " + repr((origin, run_id)) + "\n"
     if revision:
         lines[lines.index(checkout)] = checkout.replace('"main"', repr(revision))
     notebook.write_text(json.dumps(nb))
 
 
-def launch(settings) -> str:
+def launch(settings) -> str | SessionRun:
     from kaggle import api
 
     state = api.kernels_status(KERNEL).status.name
@@ -61,10 +68,15 @@ def launch(settings) -> str:
         raise ValueError("Unexpected notebook state")
     with tempfile.TemporaryDirectory() as work:
         folder = Path(work)
-        render_worker(folder, settings.RAILWAY_GIT_COMMIT_SHA, settings)
+        run_id = secrets.token_hex(16) if settings.KAGGLE_SESSION_ORIGIN else None
+        render_worker(folder, settings.RAILWAY_GIT_COMMIT_SHA, settings, run_id=run_id)
         result = api.kernels_push(work, timeout=str(settings.OCR_RUN_SECONDS), acc="NvidiaTeslaT4")
         if not result or result.error or result.invalidDatasetSources or getattr(result, "invalidKernelSources", []):
             raise RuntimeError("Notebook launch failed")
+        if run_id:
+            if not result.versionNumber or int(result.versionNumber) < 1:
+                raise RuntimeError("Missing private notebook version")
+            return SessionRun(int(result.versionNumber), run_id)
     return "Kaggle accepted the GPU run. The worker will connect after setup."
 
 
@@ -102,7 +114,11 @@ async def start(db, principal, settings, request_id):
     # Release the worker row before network I/O. A concurrent request sees the reservation.
     await db.commit()
     try:
-        return await asyncio.wait_for(asyncio.to_thread(launch, settings), 50)
+        result = await asyncio.wait_for(asyncio.to_thread(launch, settings), 50)
+        if isinstance(result, SessionRun):
+            await remember_run(db, worker_id, result)
+            return "Kaggle accepted the GPU run. Check the queue for progress."
+        return result
     except asyncio.TimeoutError:
         # The background thread can still succeed. Keep its reservation.
         raise AppError(503, "KAGGLE_UNAVAILABLE",
@@ -187,3 +203,14 @@ async def progress(db, school, settings, status):
     if age < 180:
         return "requested"
     return "failed" if state == "ERROR" else "ready"
+
+async def remember_run(db, worker_id, run):
+    worker = await db.scalar(select(Worker).where(Worker.id == worker_id, Worker.is_active.is_(True))
+                             .with_for_update().execution_options(populate_existing=True))
+    if not worker or (worker.run_version and worker.run_version >= run.version):
+        raise RuntimeError("Inactive or superseded run")
+    worker.run_id = run.run_id
+    worker.run_version = run.version
+    worker.run_digest = None
+    worker.run_until = datetime.now(timezone.utc) + timedelta(hours=24)
+    await db.commit()

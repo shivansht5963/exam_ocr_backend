@@ -114,9 +114,15 @@ async def authenticate_worker_token(
         raise AppError(401, "INVALID_WORKER_TOKEN", "Missing worker token.")
 
     token_hash = hash_token(cleaned)
-    worker = await session.scalar(
-        select(Worker).where(Worker.token_hash == token_hash)
-    )
+    identity = Worker.token_hash == token_hash
+    if cleaned.startswith("folio_run_"):
+        identity = identity | (
+            (Worker.run_digest == token_hash)
+            & (Worker.run_version.is_not(None))
+            & (Worker.run_id.is_not(None))
+            & (Worker.run_until > datetime.now(timezone.utc))
+        )
+    worker = await session.scalar(select(Worker).where(identity))
     if worker is None or not worker.is_active:
         raise AppError(401, "INVALID_WORKER_TOKEN", "Invalid or inactive worker token.")
 

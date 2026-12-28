@@ -1258,6 +1258,10 @@ class Worker(SchoolOwnedMixin, Base):
     last_heartbeat_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    run_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    run_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    run_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    run_digest: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True, unique=True)
     last_model_revision: Mapped[str | None] = mapped_column(String(128), nullable=True)
     last_adapter_revision: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(

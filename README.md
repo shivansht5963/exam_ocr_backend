@@ -17,10 +17,16 @@ is connected and the custom start command is cleared.
   `admin@demo.school` and `teacher@demo.school`. Changing seed values after
   initialization does not change existing passwords or worker registrations.
 - Give only the API service a private Kaggle token in `KAGGLE_API_TOKEN`.
-  In the private [worker notebook](https://www.kaggle.com/code/shivanshtiwari907/ml-lite-exam-worker),
-  attach Kaggle Secrets named `BACKEND_URL` (the HTTPS API origin, without /v1)
-  and `WORKER_TOKEN` (matching Railway). Enable `KAGGLE_LAUNCH_ENABLED=true`
-  on the API after both secrets are attached. Keep every credential out of Git.
+  For automatic launches set `KAGGLE_SESSION_ORIGIN` to the API HTTPS origin
+  without a path and `KAGGLE_LAUNCH_ENABLED=true`. Keep the worker private and
+  restrict edit access to its owner. Each approved launch generates a fresh
+  bearer inside Kaggle. The API verifies its fingerprint in the authenticated
+  live output of the exact version it created, with a new launch ID. The bearer
+  is sent only to that API over HTTPS. It expires at the run limit and is
+  retired when Kaggle reports a terminal state. The worker checks /v1/worker/ready
+  before downloading code or claiming school work. Missing proof fails closed.
+  Manual runs without a launch ID still require notebook secrets BACKEND_URL
+  and WORKER_TOKEN. Keep every credential out of Git.
 - Check `/v1/health` for database connectivity. A failed database query returns
   503. In production, `flags.kaggle_launch_configured` and
   `flags.kaggle_archive_configured` indicate environment configuration only.

@@ -49,6 +49,12 @@ async def get_current_worker(
     return await authenticate_worker_token(db, token=credentials.credentials)
 
 
+@router.get("/ready", status_code=204)
+async def verify_worker(worker: Worker = Depends(get_current_worker)) -> Response:
+    """Confirm an authenticated worker without claiming a job or advertising availability."""
+    return Response(status_code=204)
+
+
 @router.post(
     "/jobs/claim",
     response_model=JobClaimPayload,

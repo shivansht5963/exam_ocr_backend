@@ -40,6 +40,10 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
             from backend.app.services.kaggle_launch import check_connection
 
             background.append(asyncio.create_task(check_connection(session_maker, cfg)))
+        if cfg.kaggle_launch_configured and cfg.KAGGLE_SESSION_ORIGIN:
+            from backend.app.services.worker_session import monitor
+
+            background.append(asyncio.create_task(monitor(session_maker, cfg)))
         # Local development can also authenticate via the Kaggle CLI's OAuth cache.
         if cfg.STORAGE_BACKEND == "kaggle" and (
             cfg.kaggle_token_configured or cfg.ENVIRONMENT.lower() not in {"prod", "production"}

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal
 
 from shared.ocr_profile import OCRProfile
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -142,6 +142,7 @@ class Settings(BaseSettings, OCRProfile):
     WORKER_TOKEN: str = "dev-worker-token-local"
     WORKER_TOKEN_HASH: str = ""
     KAGGLE_LAUNCH_ENABLED: bool = False
+    KAGGLE_SESSION_ORIGIN: str = Field("", pattern=r"^(https://[a-zA-Z0-9.-]+)?$")
     RAILWAY_GIT_COMMIT_SHA: str = ""
 
     # Seed defaults
