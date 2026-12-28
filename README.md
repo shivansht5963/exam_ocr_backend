@@ -17,6 +17,9 @@ is connected and the custom start command is cleared.
   `admin@demo.school` and `teacher@demo.school`. Changing seed values after
   initialization does not change existing passwords or worker registrations.
 - Give only the API service a private Kaggle token in `KAGGLE_API_TOKEN`.
+  Use Settings → API → Generate New Token on the notebook owner’s account.
+  Copy the complete token starting with `KGAT_` to the production API service,
+  then deploy. A legacy JSON key or a browser authorization code cannot be used.
   For automatic launches set `KAGGLE_SESSION_ORIGIN` to the API HTTPS origin
   without a path and `KAGGLE_LAUNCH_ENABLED=true`. Keep the worker private and
   restrict edit access to its owner. Each approved launch generates a fresh
@@ -29,8 +32,12 @@ is connected and the custom start command is cleared.
   and WORKER_TOKEN. Keep every credential out of Git.
 - Check `/v1/health` for database connectivity. A failed database query returns
   503. In production, `flags.kaggle_launch_configured` and
-  `flags.kaggle_archive_configured` indicate environment configuration only.
-  Verify with a fresh heartbeat and archive read before the [pilot](PRODUCTION_PLAN.md).
+  `flags.kaggle_archive_configured` stay false until the API verifies both the
+  worker registration and access to its private notebook. A missing or malformed
+  token requires a corrected value and a new deployment. Network or authorization
+  failures retry after three minutes. PostgreSQL retains pending uploads.
+  These startup checks do not exercise the GPU or prove archive writes. Verify
+  a fresh worker heartbeat and archive read before the [pilot](PRODUCTION_PLAN.md).
 - Submit scans, then choose **Inbox → Start Processing**. One authenticated
   request launches the school's queue. Check worker heartbeat and pending count.
   The worker requests a T4, exits after three idle minutes, and has a two-hour
