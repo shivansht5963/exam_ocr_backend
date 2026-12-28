@@ -72,3 +72,27 @@ async def test_connection_check_only_reads_and_redacts(monkeypatch, caplog):
     assert not await kaggle_launch.check_connection(lambda: session, Settings())
     assert "sensitive-sdk-message" not in caplog.text
     session.commit.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_production_validates_before_enabling(monkeypatch):
+    from unittest.mock import AsyncMock
+    from backend.app.services import kaggle_launch
+
+    cfg = Settings(ENVIRONMENT="production", KAGGLE_LAUNCH_ENABLED=True)
+    probe = AsyncMock(return_value=True)
+    monkeypatch.setattr(kaggle_launch, "check_connection", probe)
+    token = "KGAT_" + "a1" * 16
+    for bad in ["", "a1" * 16, token[:-1], token + " extra", token + "\n" + token, "OTHER=" + token]:
+        monkeypatch.setenv("KAGGLE_API_TOKEN", bad)
+        await kaggle_launch.verify_and_run(None, cfg)
+        assert not cfg.kaggle_launch_configured
+    probe.assert_not_awaited()
+    for value in [token, f'  "{token}"\n', f"export KAGGLE_API_TOKEN='{token}'"]:
+        monkeypatch.setenv("KAGGLE_API_TOKEN", value)
+        assert cfg.prepare_kaggle()
+        assert not cfg.kaggle_launch_configured
+        await kaggle_launch.verify_and_run(None, cfg)
+        assert cfg.kaggle_launch_configured
+        assert token not in cfg.model_dump_json()
+    assert probe.await_count == 3

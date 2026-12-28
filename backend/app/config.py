@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import os
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
 from shared.ocr_profile import OCRProfile
-from pydantic import Field, field_validator
+from pydantic import Field, PrivateAttr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -94,10 +95,29 @@ class Settings(BaseSettings, OCRProfile):
                 return "postgresql+asyncpg://" + value[len(prefix):]
         return value
 
+    _kaggle_verified: bool = PrivateAttr(default=False)
+
+    @property
+    def production(self) -> bool:
+        return self.ENVIRONMENT.lower() in {"prod", "production"}
+
+    def prepare_kaggle(self) -> bool:
+        """Allow a single intact Kaggle token copied as a shell assignment or quoted value."""
+        self._kaggle_verified = False
+        raw = os.environ.get("KAGGLE_API_TOKEN", "").strip()
+        match = re.fullmatch(
+            r"""(?:(?:export[ \t]+)?KAGGLE_API_TOKEN[ \t]*=[ \t]*)?(["']?)(KGAT_[0-9a-fA-F]{32})\1""",
+            raw,
+        )
+        if not match:
+            return False
+        os.environ["KAGGLE_API_TOKEN"] = match[2]
+        return True
+
     @property
     def kaggle_token_configured(self) -> bool:
         # Kaggle SDK reads the process environment directly. Never serialize the token.
-        return bool(os.environ.get("KAGGLE_API_TOKEN", "").strip())
+        return (not self.production or self._kaggle_verified) and bool(os.environ.get("KAGGLE_API_TOKEN", "").strip())
 
     @property
     def kaggle_launch_configured(self) -> bool:

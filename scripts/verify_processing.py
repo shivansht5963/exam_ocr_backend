@@ -31,12 +31,13 @@ def require(ok, reason):
 
 def check_kaggle():
     """Diagnose SDK authorization using its own introspection endpoint, never print identity or secrets."""
-    from kaggle import api
-    from kagglesdk.security.types.oauth_service import IntrospectTokenRequest
-    raw = os.environ.get("KAGGLE_API_TOKEN", "")
-    if not re.fullmatch("KGAT_[a-fA-F0-9]{32}", raw.strip()):
+    from backend.app.config import get_settings
+    if not get_settings().prepare_kaggle():
         note("credential", "check-format")
         return
+    from kaggle import api
+    from kagglesdk.security.types.oauth_service import IntrospectTokenRequest
+    raw = os.environ["KAGGLE_API_TOKEN"]
     with api.build_kaggle_client() as connection:
         request = IntrospectTokenRequest()
         request.token = raw.strip()
@@ -50,7 +51,7 @@ def check_kaggle():
         elif status.username != "shivanshtiwari907":
             note("credential", "owner-mismatch")
         else:
-            note("credential", "active", "trim-needed" if raw.strip() != raw else "clean")
+            note("credential", "active")
 
 
 def fixture():
@@ -192,8 +193,16 @@ class Pilot:
             return
         assignment, = matches
         self.stage = "queue"
-        require(status["queue_depth"] == 0 and status["cloud_ai_enabled"], "busy")
-        require(status["launch_state"] == "idle" and self.call("/health")["flags"]["kaggle_launch_configured"],
+        expected = 2 if "--include-queued" in sys.argv else 0
+        require(status["queue_depth"] == expected and not status["workers_online"]
+                and status["cloud_ai_enabled"], "busy")
+        for _ in range(20):
+            if self.call("/health")["flags"]["kaggle_launch_configured"]:
+                break
+            time.sleep(2)
+        status = self.call("/ai/status")
+        require(status["queue_depth"] == expected and status["launch_state"] == ("ready" if expected else "idle")
+                and self.call("/health")["flags"]["kaggle_launch_configured"],
                 "unconfigured")
         self.stage = "duplicates"
         listing = self.call("/exams?limit=200")

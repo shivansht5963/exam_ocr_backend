@@ -1038,6 +1038,8 @@ async def test_start_processing_reserves_one_run(client, teacher_auth, db_sessio
     monkeypatch.delenv("KAGGLE_API_TOKEN", raising=False)
     assert (await client.post(route, headers=headers)).status_code == 503
     monkeypatch.setenv("KAGGLE_API_TOKEN", "fixture-only")
+    assert (await client.post(route, headers=headers)).status_code == 503
+    test_settings._kaggle_verified = True
     assert (await client.post(route, headers=headers)).status_code == 409
     await enqueue_job(db_session, school_id=await db_session.scalar(select(School.id)),
         kind=TaskKind.OCR_HANDWRITING, target_queue=TargetQueue.KAGGLE_GPU,

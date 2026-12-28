@@ -137,6 +137,25 @@ def _remote_state():
     return api.kernels_status(KERNEL).status.name
 
 
+async def verify_and_run(session_maker, settings):
+    """Fail closed until the configured worker and private notebook are reachable."""
+    if not settings.prepare_kaggle():
+        logging.getLogger(__name__).warning("Folio worker check failed: missing or invalid token format")
+        return
+    while not await check_connection(session_maker, settings):
+        await asyncio.sleep(180)
+    settings._kaggle_verified = True
+    tasks = []
+    if settings.kaggle_launch_configured and settings.KAGGLE_SESSION_ORIGIN:
+        from backend.app.services.worker_session import monitor
+        tasks.append(monitor(session_maker, settings))
+    if settings.kaggle_archive_configured:
+        from backend.app.services.kaggle_storage import archive_loop
+        tasks.append(archive_loop(settings))
+    if tasks:
+        await asyncio.gather(*tasks)
+
+
 async def check_connection(session_maker, settings):
     """Verify both sides of server configuration without launching a run or claiming jobs."""
     log = logging.getLogger(__name__)
