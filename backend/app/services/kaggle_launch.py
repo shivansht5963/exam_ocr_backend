@@ -80,7 +80,7 @@ def launch(settings) -> str | SessionRun:
     return "Kaggle accepted the GPU run. The worker will connect after setup."
 
 
-async def start(db, principal, settings, request_id):
+async def start(db, principal, settings, request_id, *, exam_id=None):
     if not settings.KAGGLE_LAUNCH_ENABLED:
         raise AppError(503, "KAGGLE_DISABLED", "Kaggle launch is not configured on this server.")
     if settings.ENVIRONMENT.lower() in {"prod", "production"} and not settings.kaggle_token_configured:
@@ -92,6 +92,19 @@ async def start(db, principal, settings, request_id):
     ).with_for_update())
     if not worker:
         raise AppError(403, "NO_WORKER", "No Kaggle worker is linked to this school.")
+    if exam_id is not None:
+        from backend.app.services.exam_service import _get_exam_with_access
+        from backend.app.services.job_service import exam_job_filter
+        from backend.app.db.models import AIJob
+        from shared.schemas import JobStatus
+        if not settings.KAGGLE_SESSION_ORIGIN:
+            raise AppError(503, "SESSION_REQUIRED", "An exam-specific run requires a verified session.")
+        await _get_exam_with_access(db, school_id=school, teacher=principal.teacher, exam_id=exam_id)
+        pending = await db.scalar(select(AIJob.id).where(
+            AIJob.school_id == school, AIJob.status == JobStatus.QUEUED,
+            exam_job_filter(school, exam_id)).limit(1))
+        if not pending:
+            raise AppError(409, "QUEUE_EMPTY", "This exam has no queued jobs.")
     status = await get_ai_status(db, school_id=school, settings=settings)
     if not status["queue_depth"]:
         raise AppError(409, "QUEUE_EMPTY", "There are no queued jobs.")
@@ -116,7 +129,7 @@ async def start(db, principal, settings, request_id):
     try:
         result = await asyncio.wait_for(asyncio.to_thread(launch, settings), 50)
         if isinstance(result, SessionRun):
-            await remember_run(db, worker_id, result)
+            await remember_run(db, worker_id, result, exam_id=exam_id)
             return "Kaggle accepted the GPU run. Check the queue for progress."
         return result
     except asyncio.TimeoutError:
@@ -223,11 +236,12 @@ async def progress(db, school, settings, status):
         return "requested"
     return "failed" if state == "ERROR" else "ready"
 
-async def remember_run(db, worker_id, run):
+async def remember_run(db, worker_id, run, *, exam_id=None):
     worker = await db.scalar(select(Worker).where(Worker.id == worker_id, Worker.is_active.is_(True))
                              .with_for_update().execution_options(populate_existing=True))
     if not worker or (worker.run_version and worker.run_version >= run.version):
         raise RuntimeError("Inactive or superseded run")
+    worker.run_exam_id = exam_id
     worker.run_id = run.run_id
     worker.run_version = run.version
     worker.run_digest = None

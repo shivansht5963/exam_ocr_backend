@@ -1258,6 +1258,7 @@ class Worker(SchoolOwnedMixin, Base):
     last_heartbeat_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    run_exam_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
     run_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     run_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     run_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

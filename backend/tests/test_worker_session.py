@@ -75,3 +75,31 @@ async def test_bound_session_can_claim_only_during_approved_run(
     await worker_session.bind_or_retire(maker, cfg)
     assert (await client.get(check, headers=headers)).status_code == 401
     assert (await client.get(check, headers=auth_headers(cfg.WORKER_TOKEN))).status_code == 204
+
+
+@pytest.mark.anyio
+async def test_scoped_run_skips_unrelated_queue_and_rejects_unknown_exam(
+        client, teacher_auth, db_session, test_settings):
+    from backend.app.db.models import AIJob
+    from shared.schemas import JobStatus
+
+    cfg = test_settings
+    cfg.KAGGLE_LAUNCH_ENABLED = True
+    cfg.KAGGLE_SESSION_ORIGIN = "https://school.example"
+    exam_id = uuid4()
+    teacher = auth_headers(teacher_auth["access_token"])
+    response = await client.post(f"/v1/ai/start?exam_id={exam_id}", headers=teacher)
+    assert response.status_code == 404
+    worker = await db_session.scalar(select(Worker))
+    await enqueue_job(db_session, school_id=worker.school_id,
+        kind=TaskKind.OCR_HANDWRITING, target_queue=TargetQueue.KAGGLE_GPU,
+        idempotency_key=str(uuid4()), target_entity_type="answers", target_entity_id=uuid4(), commit=True)
+    await kaggle_launch.remember_run(db_session, worker.id, worker_session.SessionRun(7, "f"*32),
+                                    exam_id=exam_id)
+    payload = {"worker_id": "scoped", "skills": ["OCR_HANDWRITING"]}
+    headers = auth_headers(cfg.WORKER_TOKEN)
+    assert (await client.post("/v1/worker/jobs/claim", headers=headers, json=payload)).status_code == 204
+    job = await db_session.scalar(select(AIJob))
+    assert job.status == JobStatus.QUEUED and job.attempts == 0
+    await kaggle_launch.remember_run(db_session, worker.id, worker_session.SessionRun(8, "b"*32))
+    assert (await client.post("/v1/worker/jobs/claim", headers=headers, json=payload)).status_code == 200

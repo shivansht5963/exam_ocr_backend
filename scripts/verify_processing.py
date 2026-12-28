@@ -133,12 +133,19 @@ class Pilot:
             if all(s["state"] == "NEEDS_REVIEW" for s in items):
                 note("read", len(paths), "seconds", int(time.monotonic() - start))
                 return
+            if any(s["state"] == "NEEDS_INPUT" for s in items):
+                note("teacher-input-required")
+                raise ValueError("mapping")
             state = self.call("/ai/status")
             current = state["launch_state"], state["queue_depth"]
             if last != current:
                 note("queue", *current)
                 last = current
-            require(current[0] != "failed" and current[1] > 0, "stalled")
+            if current[0] == "failed" or current[1] == 0:
+                # Results can land between reading the submission and checking the queue.
+                if all(self.call(s)["state"] == "NEEDS_REVIEW" for s in paths):
+                    return
+                raise ValueError("stalled")
             time.sleep(5 if current[0] != "queued" else 20)
         raise TimeoutError("gpu")
 
@@ -193,8 +200,8 @@ class Pilot:
             return
         assignment, = matches
         self.stage = "queue"
-        expected = 2 if "--include-queued" in sys.argv else 0
-        require(status["queue_depth"] == expected and not status["workers_online"]
+        expected = status["queue_depth"]
+        require(not status["workers_online"]
                 and status["cloud_ai_enabled"], "busy")
         for _ in range(20):
             if self.call("/health")["flags"]["kaggle_launch_configured"]:
@@ -219,7 +226,9 @@ class Pilot:
                 [(n, "DEMO-" + n, "Student " + n) for n in ("101", "102", "103")], "roster")
         first = self.submit(base, rows[0], page)
         self.stage = "launch"
-        self.call("/ai/start", {})
+        spec = self.client.get("/openapi.json").json()["paths"]["/v1/ai/start"]["post"]
+        require(any(p["name"] == "exam_id" for p in spec["parameters"]), "scope")
+        self.call("/ai/start?exam_id=" + base.split("/")[-1], {})
         note("launch-accepted")
         self.wait([first], 14400)
         others = [self.submit(base, r, page) for r in rows[1:]]
@@ -231,6 +240,8 @@ class Pilot:
         exported = list(csv.DictReader(io.StringIO(self.call(base + "/results.csv"))))
         require(len(exported) == 3 and all(Decimal(r["total_marks"]) == 3 and
                 Decimal(r["Q1"]) == 2 and Decimal(r["Q2"]) == 1 for r in exported), "csv")
+        remaining = self.call("/ai/status")["queue_depth"]
+        note("queue-before-after", expected, remaining)
         note("PASS", "students=3", "answers=6", "csv=3", "score=3/4")
 
 

@@ -71,7 +71,7 @@ async def bind_or_retire(maker, cfg):
             return 45 if registered else 4
         change = dict(run_digest=digest, run_until=datetime.now(timezone.utc) + timedelta(seconds=cfg.OCR_RUN_SECONDS))
     elif status in {"COMPLETE", "ERROR", "CANCEL_REQUESTED", "CANCEL_ACKNOWLEDGED"}:
-        change = dict(run_version=None, run_id=None, run_digest=None, run_until=None)
+        change = dict(run_exam_id=None, run_version=None, run_id=None, run_digest=None, run_until=None)
     else:
         return 10
     async with maker() as db:

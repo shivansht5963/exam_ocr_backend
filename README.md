@@ -39,7 +39,11 @@ is connected and the custom start command is cleared.
   These startup checks do not exercise the GPU or prove archive writes. Verify
   a fresh worker heartbeat and archive read before the [pilot](PRODUCTION_PLAN.md).
 - Submit scans, then choose **Inbox → Start Processing**. One authenticated
-  request launches the school's queue. Check worker heartbeat and pending count.
+  request launches the school's queue. To isolate a test, the API also accepts
+  `POST /v1/ai/start?exam_id=<uuid>` with a verified session. It checks teacher
+  access and limits job claims and lease recovery to that exam's submissions
+  and answers. A later unscoped run returns to the normal school queue.
+  Check worker heartbeat and pending count.
   The worker requests a T4, exits after three idle minutes, and has a two-hour
   session cap. Manual grading remains available.
 - Staged uploads and independent encryption keys live in PostgreSQL. The API

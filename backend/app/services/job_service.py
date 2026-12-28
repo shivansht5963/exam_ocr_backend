@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import bindparam, func, select, text, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -198,10 +198,21 @@ async def enqueue_job(
     return job
 
 
+def exam_job_filter(school_id: UUID, exam_id: UUID):
+    """Match only submission and answer jobs belonging to this school and exam."""
+    submissions = select(Submission.id).where(Submission.school_id == school_id, Submission.exam_id == exam_id)
+    answers = select(Answer.id).where(Answer.school_id == school_id, Answer.submission_id.in_(submissions))
+    return (
+        ((AIJob.target_entity_type == "submissions") & AIJob.target_entity_id.in_(submissions))
+        | ((AIJob.target_entity_type == "answers") & AIJob.target_entity_id.in_(answers))
+    )
+
+
 async def reclaim_expired_leases(
     session: AsyncSession,
     *,
     school_id: UUID | None = None,
+    exam_id: UUID | None = None,
     now: datetime | None = None,
     storage: StorageBackend | None = None,
 ) -> int:
@@ -214,6 +225,8 @@ async def reclaim_expired_leases(
     if school_id is not None:
         stmt = stmt.where(AIJob.school_id == school_id)
 
+    if exam_id is not None:
+        stmt = stmt.where(exam_job_filter(school_id, exam_id))
     active_rows = list((await session.scalars(stmt)).all())
     reclaimed = 0
     for job in active_rows:
@@ -450,56 +463,36 @@ async def claim_job(
 
     claimed_job: AIJob | None = None
 
+    pick = select(AIJob.id).where(
+        AIJob.school_id == worker.school_id,
+        AIJob.status == JobStatus.QUEUED,
+        AIJob.available_at <= now,
+        AIJob.attempts < AIJob.max_attempts,
+        AIJob.kind.in_(effective_skills),
+    )
+    if worker.run_exam_id is not None:
+        pick = pick.where(exam_job_filter(worker.school_id, worker.run_exam_id))
+    pick = pick.order_by(AIJob.priority.desc(), AIJob.available_at.asc(), AIJob.created_at.asc())
+
     if dialect_name == "postgresql":
         worker.last_heartbeat_at = now
         await reclaim_expired_leases(
-            session,
-            school_id=worker.school_id,
-            now=now,
-            storage=store,
+            session, school_id=worker.school_id, exam_id=worker.run_exam_id, now=now, storage=store,
         )
         if not effective_skills:
             await session.commit()
             return None
 
-        stmt = text(
-            """
-            WITH pick AS (
-                SELECT id
-                FROM ai_jobs
-                WHERE school_id = :school_id
-                  AND status = 'QUEUED'
-                  AND available_at <= :now
-                  AND attempts < max_attempts
-                  AND kind IN :skills
-                ORDER BY priority DESC, available_at ASC, created_at ASC
-                FOR UPDATE SKIP LOCKED
-                LIMIT 1
-            )
-            UPDATE ai_jobs
-            SET status = 'CLAIMED',
-                attempts = ai_jobs.attempts + 1,
-                worker_id = :worker_id,
-                lease_token = :lease_token,
-                lease_until = :lease_until,
-                updated_at = :now
-            FROM pick
-            WHERE ai_jobs.id = pick.id
-            RETURNING ai_jobs.id
-            """
-        ).bindparams(bindparam("skills", expanding=True))
-
-        claimed_id = await session.scalar(
-            stmt,
-            {
-                "school_id": worker.school_id,
-                "now": now,
-                "skills": [k.value for k in effective_skills],
-                "worker_id": worker.id,
-                "lease_token": lease_token,
-                "lease_until": lease_until,
-            },
+        candidate = pick.limit(1).with_for_update(skip_locked=True).cte("pick")
+        stmt = (
+            update(AIJob)
+            .where(AIJob.id == candidate.c.id)
+            .values(status=JobStatus.CLAIMED, attempts=AIJob.attempts + 1, worker_id=worker.id,
+                    lease_token=lease_token, lease_until=lease_until, updated_at=now)
+            .returning(AIJob.id)
+            .execution_options(synchronize_session=False)
         )
+        claimed_id = await session.scalar(stmt)
         if claimed_id is not None:
             claimed_job = await session.scalar(
                 select(AIJob)
@@ -515,6 +508,7 @@ async def claim_job(
             await reclaim_expired_leases(
                 session,
                 school_id=worker.school_id,
+                exam_id=worker.run_exam_id,
                 now=now,
                 storage=store,
             )
@@ -522,26 +516,7 @@ async def claim_job(
                 await session.commit()
                 return None
 
-            candidates = list(
-                (
-                    await session.scalars(
-                        select(AIJob.id)
-                        .where(
-                            AIJob.school_id == worker.school_id,
-                            AIJob.status == JobStatus.QUEUED,
-                            AIJob.available_at <= now,
-                            AIJob.attempts < AIJob.max_attempts,
-                            AIJob.kind.in_(effective_skills),
-                        )
-                        .order_by(
-                            AIJob.priority.desc(),
-                            AIJob.available_at.asc(),
-                            AIJob.created_at.asc(),
-                        )
-                        .limit(10)
-                    )
-                ).all()
-            )
+            candidates = list((await session.scalars(pick.limit(10))).all())
             for cand_id in candidates:
                 res = await session.execute(
                     update(AIJob)
