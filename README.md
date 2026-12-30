@@ -46,6 +46,15 @@ is connected and the custom start command is cleared.
   Check worker heartbeat and pending count.
   The worker requests a T4, exits after three idle minutes, and has a two-hour
   session cap. Manual grading remains available.
+- For a manual batch, open the private [Folio Manual OCR notebook](https://www.kaggle.com/code/shivanshtiwari907/folio-manual-ocr)
+  and enable its existing `WORKER_TOKEN` secret under Add-ons → Secrets. The
+  generated notebook already knows the Railway HTTPS address. With internet
+  and the T4 accelerator enabled, choose **Run All** and wait for the
+  **Folio worker online** message. The model and adapter are loaded first.
+  The worker then claims the school's queued jobs, including earlier uploads.
+  When it is online, new submissions use the same worker. It stops after
+  fifteen idle minutes in this notebook. Stop the Kaggle session sooner
+  when finished to preserve quota.
 - Staged uploads and independent encryption keys live in PostgreSQL. The API
   batches sealed uploads older than three minutes into separate private Kaggle
   datasets. It keeps the PostgreSQL buffer until Kaggle lists the archived file.

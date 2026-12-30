@@ -547,6 +547,37 @@ def test_kaggle_worker_runner_run_once_and_temp_cleanup(tmp_path: Path) -> None:
     assert submitted_results[0]["output"]["media_id"] == str(media_id)
 
 
+@pytest.mark.parametrize("load_fails", [False, True])
+def test_manual_worker_loads_before_claiming(monkeypatch, caplog, load_fails):
+    import sys
+    from worker import worker_kaggle
+
+    events = []
+
+    def load(manager):
+        events.append("load")
+        if load_fails:
+            raise ValueError("fixture-worker-secret")
+
+    def run_once(runner):
+        events.append("claim")
+
+    monkeypatch.setattr(ModelManager, "ensure_loaded", load)
+    monkeypatch.setattr(KaggleWorkerRunner, "run_once", run_once)
+    monkeypatch.setattr(worker_kaggle.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(sys, "argv", ["worker", "--gpu", "--prewarm", "--once",
+                                      "--worker-token", "fixture-worker-secret"])
+    if load_fails:
+        with pytest.raises(SystemExit) as caught:
+            worker_kaggle.main()
+        assert caught.value.code == 1
+        assert events == ["load"]
+        assert "fixture-worker-secret" not in caplog.text
+    else:
+        worker_kaggle.main()
+        assert events == ["load", "claim"]
+
+
 # ---------------------------------------------------------------------------
 # 8. Kaggle metadata & co-located notebook validation
 # ---------------------------------------------------------------------------

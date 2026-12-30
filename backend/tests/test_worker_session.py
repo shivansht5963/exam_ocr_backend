@@ -97,9 +97,12 @@ async def test_scoped_run_skips_unrelated_queue_and_rejects_unknown_exam(
     await kaggle_launch.remember_run(db_session, worker.id, worker_session.SessionRun(7, "f"*32),
                                     exam_id=exam_id)
     payload = {"worker_id": "scoped", "skills": ["OCR_HANDWRITING"]}
-    headers = auth_headers(cfg.WORKER_TOKEN)
+    token = "folio_run_" + secrets.token_urlsafe(32)
+    await db_session.execute(update(Worker).where(Worker.id == worker.id).values(run_digest=hash_token(token)))
+    await db_session.commit()
+    headers = auth_headers(token)
     assert (await client.post("/v1/worker/jobs/claim", headers=headers, json=payload)).status_code == 204
     job = await db_session.scalar(select(AIJob))
     assert job.status == JobStatus.QUEUED and job.attempts == 0
-    await kaggle_launch.remember_run(db_session, worker.id, worker_session.SessionRun(8, "b"*32))
-    assert (await client.post("/v1/worker/jobs/claim", headers=headers, json=payload)).status_code == 200
+    manual = auth_headers(cfg.WORKER_TOKEN)
+    assert (await client.post("/v1/worker/jobs/claim", headers=manual, json=payload)).status_code == 200

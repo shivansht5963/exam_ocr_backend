@@ -236,6 +236,7 @@ class KaggleWorkerRunner:
         self._client = http_client or httpx.Client(timeout=60.0, follow_redirects=True)
         self._stop_event = threading.Event()
         self._backoff_idx = 0
+        self._connected = False
 
     def close(self) -> None:
         self._stop_event.set()
@@ -317,9 +318,12 @@ class KaggleWorkerRunner:
             json=req.model_dump(mode="json"),
             headers=self._auth_headers(),
         )
+        resp.raise_for_status()
+        if not self._connected:
+            self._connected = True
+            logger.info("Folio worker online. Railway accepted the queue connection.")
         if resp.status_code == 204:
             return None
-        resp.raise_for_status()
         data = resp.json()
         if isinstance(data, list):
             if not data:
@@ -725,9 +729,12 @@ def main() -> None:
         default=os.environ.get("WORKER_TOKEN", "dev-worker-token-local"),
     )
     parser.add_argument("--gpu", action="store_true", help="Enable Qwen3-VL GPU inference.")
+    parser.add_argument("--prewarm", action="store_true", help="Load the GPU model before claiming any job.")
     parser.add_argument("--idle-seconds", type=float, default=0, help="Exit after this long without work.")
     parser.add_argument("--once", action="store_true", help="Run one claim cycle and exit.")
     args = parser.parse_args()
+    if args.prewarm and not args.gpu:
+        parser.error("--prewarm requires --gpu")
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     _configure_worker_logging((args.worker_token,))
@@ -747,6 +754,16 @@ def main() -> None:
     signal.signal(signal.SIGTERM, _handle_sig)
 
     try:
+        if args.prewarm:
+            logger.info("Loading the Folio OCR model and LoRA adapter.")
+            try:
+                runner.model_manager.ensure_loaded()
+            except Exception as exc:
+                logger.error("Folio model failed to load: %s", redact_worker_text(str(exc), (args.worker_token,)))
+                raise SystemExit(1) from None
+            logger.info("Folio OCR model ready. Connecting to the queue.")
+            if runner._stop_event.is_set():
+                return
         if args.once:
             runner.run_once()
         else:

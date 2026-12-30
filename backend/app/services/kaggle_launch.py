@@ -26,7 +26,7 @@ ACTIVE = {"QUEUED", "RUNNING", "CANCEL_REQUESTED"}
 PENDING = "Kaggle is already starting or running. Watch the queue for updates."
 
 
-def render_worker(folder: Path, revision: str, profile: OCRProfile, *, run_id=None):
+def render_worker(folder: Path, revision: str, profile: OCRProfile, *, run_id=None, manual_origin=None):
     """Pin the worker source and attach only the selected weights. Never serialize backend settings."""
     if revision and not re.fullmatch("[0-9a-f]{40}", revision):
         raise ValueError("Invalid deployment revision")
@@ -47,6 +47,11 @@ def render_worker(folder: Path, revision: str, profile: OCRProfile, *, run_id=No
     if lines.count(marker) != 1 or lines.count(checkout) != 1:
         raise ValueError("Unrecognized worker template")
     lines[lines.index(marker)] = "profile = " + repr(profile.worker_env()) + "\n"
+    if manual_origin:
+        if run_id or not re.fullmatch("https://[A-Za-z0-9.-]+", manual_origin):
+            raise ValueError("Invalid manual worker origin")
+        index = lines.index("manual_origin = None  # FOLIO_MANUAL_ORIGIN\n")
+        lines[index] = "manual_origin = " + repr(manual_origin) + "\n"
     if run_id:
         origin = profile.KAGGLE_SESSION_ORIGIN
         if not re.fullmatch("https://[A-Za-z0-9.-]+", origin) or not re.fullmatch("[0-9a-f]{32}", run_id):

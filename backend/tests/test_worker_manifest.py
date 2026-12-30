@@ -21,6 +21,20 @@ def test_rendered_worker(tmp_path, adapter):
     assert "a" * 40 in source and "org/m2" in source and "exam-ocr-8b-model" not in source
 
 
+def test_manual_notebook_has_configured_origin_and_no_credentials(tmp_path):
+    origin = "https://school.example"
+    settings = Settings(OCR_IDLE_SECONDS=900, WORKER_TOKEN="secret-test-only")
+    render_worker(tmp_path, "a" * 40, settings, manual_origin=origin)
+    notebook = json.loads((tmp_path / "run_worker_kaggle.ipynb").read_text())
+    source = "".join(notebook["cells"][0]["source"])
+    compile(source, "worker", "exec")
+    assert f"manual_origin = {origin!r}" in source
+    assert "connection = None" in source
+    assert 'args.append("--prewarm")' in source
+    assert "'OCR_IDLE_SECONDS': '900'" in source
+    assert settings.WORKER_TOKEN not in source
+
+
 def test_prepared_runtime_pins_code_and_weights(tmp_path):
     import hashlib
     import sys

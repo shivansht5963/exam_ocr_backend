@@ -442,6 +442,7 @@ async def claim_job(
     *,
     worker: Worker,
     skills: list[TaskKind],
+    exam_id: UUID | None = None,
     release_if_empty: bool = False,
     storage: StorageBackend | None = None,
     settings: Settings | None = None,
@@ -470,14 +471,14 @@ async def claim_job(
         AIJob.attempts < AIJob.max_attempts,
         AIJob.kind.in_(effective_skills),
     )
-    if worker.run_exam_id is not None:
-        pick = pick.where(exam_job_filter(worker.school_id, worker.run_exam_id))
+    if exam_id is not None:
+        pick = pick.where(exam_job_filter(worker.school_id, exam_id))
     pick = pick.order_by(AIJob.priority.desc(), AIJob.available_at.asc(), AIJob.created_at.asc())
 
     if dialect_name == "postgresql":
         worker.last_heartbeat_at = now
         await reclaim_expired_leases(
-            session, school_id=worker.school_id, exam_id=worker.run_exam_id, now=now, storage=store,
+            session, school_id=worker.school_id, exam_id=exam_id, now=now, storage=store,
         )
         if not effective_skills:
             await session.commit()
@@ -508,7 +509,7 @@ async def claim_job(
             await reclaim_expired_leases(
                 session,
                 school_id=worker.school_id,
-                exam_id=worker.run_exam_id,
+                exam_id=exam_id,
                 now=now,
                 storage=store,
             )

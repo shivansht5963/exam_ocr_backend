@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.app.api.deps import get_db, get_request_id, get_storage
 from backend.app.config import Settings, get_settings
 from backend.app.core.errors import AppError
+from backend.app.core.security import hash_token
 from backend.app.db.models import Worker
 from backend.app.schemas.jobs import (
     JobClaimPayload,
@@ -40,13 +41,19 @@ router = APIRouter(prefix="/worker", tags=["worker"])
 _worker_bearer = HTTPBearer(auto_error=False)
 
 
-async def get_current_worker(
+def get_worker_token(
     credentials: HTTPAuthorizationCredentials | None = Depends(_worker_bearer),
-    db: AsyncSession = Depends(get_db),
-) -> Worker:
+) -> str:
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise AppError(401, "UNAUTHORIZED", "Missing worker Bearer authentication token.")
-    return await authenticate_worker_token(db, token=credentials.credentials)
+    return credentials.credentials.strip()
+
+
+async def get_current_worker(
+    token: str = Depends(get_worker_token),
+    db: AsyncSession = Depends(get_db),
+) -> Worker:
+    return await authenticate_worker_token(db, token=token)
 
 
 @router.get("/ready", status_code=204)
@@ -63,6 +70,7 @@ async def verify_worker(worker: Worker = Depends(get_current_worker)) -> Respons
 async def claim_worker_job(
     payload: WorkerClaimRequest,
     worker: Worker = Depends(get_current_worker),
+    token: str = Depends(get_worker_token),
     db: AsyncSession = Depends(get_db),
     storage: StorageBackend = Depends(get_storage),
     settings: Settings = Depends(get_settings),
@@ -71,6 +79,7 @@ async def claim_worker_job(
         db,
         worker=worker,
         skills=payload.skills,
+        exam_id=worker.run_exam_id if hash_token(token) != worker.token_hash else None,
         release_if_empty=payload.release_if_empty,
         storage=storage,
         settings=settings,
