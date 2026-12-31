@@ -581,13 +581,13 @@ _LABEL_LINE_RE = re.compile(
     r"^\s*(?:(?P<prefix>Q(?:uestion)?|Ans(?:wer)?)\s*\.?\s*)?"
     r"(?P<num>\d+(?:\s*\([a-zA-Z0-9]+\)|[a-zA-Z])?)"
     r"(?:\s*[.):\-])?"
-    r"(?P<cont>\s*(?:\(?\s*(?:continued|contd?\.?)\s*\)?))?"
+    r"(?P<cont>\s*(?:\(?\s*(?:continued|cont(?:['’]?d)?\.?)\s*\)?))?"
     r"(?:\s+|$)(?P<rest>.*)$",
     re.IGNORECASE,
 )
 
 _CONT_ONLY_RE = re.compile(
-    r"^\s*(?:\(?\s*(?:continued|contd?\.?)\s*(?:from\s+page\s+\d+)?\s*\)?)\s*$",
+    r"^\s*(?:\(?\s*(?:continued|cont(?:['’]?d)?\.?)\s*(?:from\s+page\s+\d+)?\s*\)?)\s*$",
     re.IGNORECASE,
 )
 
@@ -612,6 +612,8 @@ def _resolve_label_match(
     has_explicit_prefix: bool,
     expected_lookup: dict[str, str],
 ) -> str | None:
+    if not has_explicit_prefix:
+        return None
     canon = _canonicalize_label(candidate_num)
     if canon in expected_lookup:
         return expected_lookup[canon]
@@ -696,19 +698,35 @@ def map_ordinary_paper_pages(
 
     active_label: str | None = None
 
+    continuation_expected = False
+    last_page = None
+    seen_headers: set[tuple[str, str]] = set()
+
+    def needs_review(label: str, header: str, continued: bool) -> bool:
+        key = (label, _canonicalize_label(header))
+        repeated = key in seen_headers
+        known = any(item[0] == label for item in seen_headers)
+        seen_headers.add(key)
+        return not known if continued else repeated
+
     for pid, pnum, prev in page_infos:
+        if last_page is None or pnum != last_page + 1:
+            active_label = None
+            continuation_expected = False
+        last_page = pnum
         entries = page_inputs.get(pnum, [])
         # Case A: explicit bounding-box regions supplied on this page
         if entries and all("norm_bbox" in e for e in entries):
+            continuation_expected = False
             for region in entries:
                 text = str(region.get("text", "")).strip()
                 nb = NormBBox.model_validate(region["norm_bbox"])
                 matched: str | None = None
+                first_line = text.splitlines()[0] if text else ""
+                m = _LABEL_LINE_RE.match(first_line)
                 if region.get("question_label"):
                     matched = _resolve_label_match(str(region["question_label"]), True, expected_lookup)
                 else:
-                    first_line = text.splitlines()[0] if text else ""
-                    m = _LABEL_LINE_RE.match(first_line)
                     if m:
                         has_prefix = bool(m.group("prefix")) or "." in first_line[:8] or ")" in first_line[:8]
                         matched = _resolve_label_match(m.group("num"), has_prefix, expected_lookup)
@@ -717,7 +735,9 @@ def map_ordinary_paper_pages(
 
                 if matched is not None:
                     active_label = matched
-                    if region.get("ambiguous"):
+                    header = m["num"] if m else str(region.get("question_label") or matched)
+                    cont = bool((m and m["cont"]) or _CONT_ONLY_RE.match(first_line))
+                    if needs_review(matched, header, cont) or region.get("ambiguous"):
                         ambiguous_labels.add(matched)
                     spans_by_label[matched].append(
                         SuggestedSpanItem(
@@ -737,6 +757,8 @@ def map_ordinary_paper_pages(
             all_lines.extend(str(e.get("text", "")).splitlines())
         non_empty = [ln.rstrip() for ln in all_lines if ln.strip()]
         if not non_empty:
+            active_label = None
+            continuation_expected = False
             continue
 
         segments: list[tuple[str, int, int, bool]] = []
@@ -744,11 +766,18 @@ def map_ordinary_paper_pages(
         cur_start = 0
         cur_ambiguous = False
 
+        if continuation_expected and active_label is not None and not _LABEL_LINE_RE.match(non_empty[0]):
+            cur_label = active_label
+        continuation_expected = bool(re.fullmatch(
+            r"\s*\(?\s*continued\s+on\s+(?:the\s+)?next\s+page\s*\)?[.]?\s*", non_empty[-1], re.I
+        ))
+
         for line_idx, line in enumerate(non_empty):
             if _CONT_ONLY_RE.match(line):
                 if cur_label is None and active_label is not None:
                     cur_label = active_label
-                    cur_start = line_idx
+                    cur_start = 0
+                    cur_ambiguous = line_idx != 0
                 continue
 
             m = _LABEL_LINE_RE.match(line)
@@ -764,9 +793,19 @@ def map_ordinary_paper_pages(
                 if matched is not None:
                     if cur_label is not None:
                         segments.append((cur_label, cur_start, line_idx, cur_ambiguous))
+                    elif line_idx and active_label is not None:
+                        # A new question lower on this page must not erase the top.
+                        segments.append((active_label, 0, line_idx, True))
                     cur_label = matched
                     cur_start = line_idx
-                    cur_ambiguous = False
+                    cur_ambiguous = needs_review(matched, m["num"], is_cont) or (is_cont and active_label is None)
+                elif has_prefix:
+                    # An unexpected question must not become credit for its neighbour.
+                    if cur_label is not None:
+                        segments.append((cur_label, cur_start, line_idx, True))
+                    elif active_label is not None and line_idx:
+                        segments.append((active_label, 0, line_idx, True))
+                    active_label = cur_label = None
                     continue
 
         if cur_label is not None:
@@ -782,7 +821,6 @@ def map_ordinary_paper_pages(
             nb = _clamp_norm_bbox(0.04, y1, 0.96, max(y1 + 0.05, y2))
             if seg_amb:
                 ambiguous_labels.add(seg_label)
-            active_label = seg_label
             spans_by_label[seg_label].append(
                 SuggestedSpanItem(
                     page_id=pid if isinstance(pid, UUID) else UUID(str(pid)),
@@ -793,6 +831,9 @@ def map_ordinary_paper_pages(
                     is_confirmed=False,
                 )
             )
+
+        if cur_label is not None:
+            active_label = cur_label
 
     suggestions: list[SuggestedAnswerItem] = []
     for lbl in ordered_labels:
