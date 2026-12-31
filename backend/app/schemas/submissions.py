@@ -162,6 +162,7 @@ class AnswerDetailResponse(BaseModel):
     current_decision_id: UUID | None = None
     etag: int
     spans: list[AnswerSpanResponse] = Field(default_factory=list)
+    visual_review: list[str] = Field(default_factory=list)
     revisions: list[AnswerRevisionResponse] = Field(default_factory=list)
     drafts: list[GradeDraftResponse] = Field(default_factory=list)
     decisions: list[GradeDecisionResponse] = Field(default_factory=list)

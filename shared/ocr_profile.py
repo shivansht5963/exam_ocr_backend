@@ -15,6 +15,7 @@ class OCRProfile(BaseModel):
     OCR_ADAPTER_SHA256: str = Field("", pattern=r"^([0-9a-f]{64})?$")
     OCR_MAX_PIXELS: int = Field(896 * 896, ge=65536, le=4194304)
     OCR_MAX_NEW_TOKENS: int = Field(1024, ge=64, le=4096)
+    OCR_STRUCTURED_ANSWERS: bool = False
     OCR_LOAD_4BIT: bool = True
     OCR_ML_COMMIT: str = Field("5e228eed5175bb9cd874d27fb97aad0aac8112dd", pattern=r"^[0-9a-f]{40}$")
     OCR_RUNTIME_KERNEL: str = Field("", max_length=95)

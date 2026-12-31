@@ -84,3 +84,59 @@ async def test_ordinary_batch_one_then_two(client, teacher_auth, test_settings, 
         runner.close()
     assert len(calls) == 3
     assert list((await db_session.scalars(select(OcrRun.engine))).all()) == ["vlm_page_segment"] * 6
+
+
+@pytest.mark.anyio
+async def test_visual_review_across_two_pages(client, teacher_auth, test_settings, db_session):
+    from shared.ocr_profile import OCRProfile
+    from worker.model_manager import ModelManager, ANSWER_PROMPT
+
+    token = teacher_auth["access_token"]
+    headers = auth_headers(token)
+    cls, subject = await _get_class_and_subject(client, token)
+    pub = await _create_and_publish_exam(
+        client, token, class_id=cls, subject_id=subject, title="Plants",
+        total_marks="2.0", capture_mode="ORDINARY_PAPER",
+        questions=[dict(label="Q1", prompt_text="Explain plant growth.", reference_text="Water and light.",
+                        max_marks="2.0", criteria=[dict(id="c1", description="Inputs", max_marks="2.0")])])
+    roster = await db_session.scalar(select(ExamRoster).where(
+        ExamRoster.exam_version_id == UUID(pub["exam_version"]["id"])))
+    media = []
+    for color in ("white", "lightblue"):
+        png = io.BytesIO()
+        Image.new("RGB", (320,480), color).save(png,"PNG")
+        media.append(await _upload_ready_png(client, token, png_bytes=png.getvalue()))
+    resp = await client.post("/v1/exams/"+pub["exam"]["id"]+"/submissions",headers=headers,
+                             json={"exam_roster_id":str(roster.id)})
+    sub = "/v1/submissions/"+resp.json()["id"]
+    assert (await client.put(sub+"/pages", headers=headers, json={"media_ids":media})).is_success
+    assert (await client.post(sub+"/process",headers=headers,json={})).status_code==202
+
+    mapping = iter(["Q1. salt water", "Q1 continued: light"])
+
+    def fixture(model, processor, image, prompt, tokens):
+        if prompt != ANSWER_PROMPT:
+            return next(mapping)
+        first = image.getpixel((40,40))[0] > 220
+        return json.dumps(dict(text="water" if first else "light",crossed=first,
+                               diagram="" if first else "sun -> tree",uncertain=False))
+
+    model = ModelManager(infer_fn=fixture)
+    model.profile = OCRProfile(OCR_STRUCTURED_ANSWERS=True)
+    with httpx.Client(transport=_AsyncClientBridgeTransport(client), base_url="http://testserver") as bridge:
+        runner = KaggleWorkerRunner(backend_url="http://testserver", worker_token=test_settings.WORKER_TOKEN,
+                                    use_gpu=True,model_manager=model,http_client=bridge)
+        for _ in range(2):
+            assert await anyio.to_thread.run_sync(runner.run_once)
+        runner.close()
+    detail = (await client.get(sub,headers=headers)).json()
+    answer, = detail["answers"]
+    assert len(answer["spans"])==2
+    assert answer["revisions"][-1]["transcript_text"] == "water\nlight"
+    assert answer["visual_review"] == ["review:1:crossed","review:2:diagram=sun -> tree"]
+    path = "/v1/answers/"+answer["id"]
+    grade = await client.post(path+"/grade",headers=headers,json={})
+    assert grade.status_code==422 and "VISUAL_REVIEW_REQUIRED" in grade.text
+    score = await client.put(path+"/decision",headers={**headers,"If-Match":f'"{answer["etag"]}"'},
+                             json={"criterion_marks":[{"id":"c1","marks":"2.0"}]})
+    assert score.status_code==200, score.text

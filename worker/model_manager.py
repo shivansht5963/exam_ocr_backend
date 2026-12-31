@@ -41,6 +41,8 @@ from worker.ml_bridge import (
 
 from shared.ocr_profile import BASE_MODEL_ID, DEFAULT_ADAPTER_ID, OCRProfile
 
+ANSWER_PROMPT = 'Read this handwritten answer crop. Return only JSON with keys "text" (exact retained handwriting with line breaks, including question and continuation labels), "crossed" (boolean, any clear cancellation), "diagram" (visible objects and directed edges, e.g. "cloud -> tree", or "" if none), "uncertain" (boolean). Exclude clearly cancelled writing. Keep underlines, minus signs and fraction content. If ambiguous retain readable text and set uncertain. Never complete, correct or grade the answer.'
+
 REPETITION_RATIO_THRESHOLD = 1.08
 
 PRINTED_SCAN_OCR_PROMPT = (
@@ -337,6 +339,39 @@ class ModelManager:
         generated_ids = output_ids[:, input_len:]
         decoded = processor.batch_decode(generated_ids, skip_special_tokens=True)
         return str(decoded[0] if decoded else "").strip()
+
+    def read_answer(self, path: Path) -> OcrInferenceResult:
+        """Read original ink. Never treat invalid JSON or model commentary as an answer."""
+        start = time.perf_counter()
+        raw = _load_pil_image(path)
+        image = resize_image_for_vlm(raw, max_pixels=self.max_pixels)
+        with self._lock:
+            output = self._generate(image=image, prompt=ANSWER_PROMPT)
+        try:
+            def unique_fields(pairs):
+                result = dict(pairs)
+                if len(result) != len(pairs):
+                    raise ValueError("Duplicate fields")
+                return result
+
+            obj = json.loads(output, object_pairs_hook=unique_fields)
+            schema = {"text": str, "crossed": bool, "diagram": str, "uncertain": bool}
+            if (not isinstance(obj, dict) or obj.keys() != schema.keys()
+                    or any(type(obj[k]) is not t for k, t in schema.items())
+                    or len(obj["diagram"]) > 512):
+                raise ValueError("Invalid answer structure")
+        except (ValueError, RecursionError):
+            return OcrInferenceResult(raw_text="", warnings=["invalid_read"],
+                                      duration_ms=int(1000 * (time.perf_counter()-start)))
+        warnings = []
+        if obj["crossed"]:
+            warnings.append("crossed")
+        if obj["diagram"].strip():
+            warnings.append("diagram=" + " ".join(obj["diagram"].split()))
+        if obj["uncertain"] or not obj["text"].strip() or is_suspect_ocr_output(obj["text"])[0]:
+            warnings.append("uncertain")
+        return OcrInferenceResult(raw_text=obj["text"], warnings=warnings,
+                                  duration_ms=int(1000 * (time.perf_counter()-start)))
 
     def transcribe_handwriting(
         self,

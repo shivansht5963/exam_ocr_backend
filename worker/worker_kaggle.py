@@ -502,13 +502,15 @@ class KaggleWorkerRunner:
         payload = job.payload
         spans = payload.get("spans") or []
         crop_paths: list[Path] = []
+        structured = (job.kind == TaskKind.OCR_HANDWRITING and
+                      getattr(getattr(self.model_manager, "profile", None), "OCR_STRUCTURED_ANSWERS", False))
         reused = None
 
         if spans:
             for idx, (span, url) in enumerate(zip(spans, _span_urls(job), strict=True)):
                 raw_page = work_dir / f"span_page_{idx}.png"
                 self.download_signed(url, raw_page)
-                if len(spans) == 1 and self._page_reads.entries:
+                if not structured and len(spans) == 1 and self._page_reads.entries:
                     reused = self._page_reads.take(job, _sha256_file(raw_page))
                 nb = span.get("norm_bbox")
                 if nb:
@@ -538,11 +540,15 @@ class KaggleWorkerRunner:
         alternates: list[str] = []
         digest_hasher = hashlib.sha256()
 
-        for cpath in crop_paths:
+        for part, cpath in enumerate(crop_paths, 1):
             digest_hasher.update(_sha256_file(cpath).encode("utf-8"))
-            res = reused or self.model_manager.transcribe_handwriting(cpath)
+            if structured:
+                res = self.model_manager.read_answer(cpath)
+                warnings.extend(f"review:{part}:{w}" for w in res.warnings)
+            else:
+                res = reused or self.model_manager.transcribe_handwriting(cpath)
+                warnings.extend(res.warnings)
             texts.append(res.raw_text)
-            warnings.extend(res.warnings)
             total_ms += res.duration_ms
             retry_used = retry_used or res.retry_used
             if res.alternate_text is not None:
@@ -556,8 +562,8 @@ class KaggleWorkerRunner:
             engine="vlm_page_segment" if reused else ("vlm_lora" if self.model_manager.adapter_id else "vlm_base"),
             model_revision=getattr(self.model_manager, "model_revision", self.model_manager.base_model_id),
             adapter_revision=getattr(self.model_manager, "adapter_revision", self.model_manager.adapter_id),
-            preprocessing_version=PREPROCESSING_VERSION,
-            prompt_version=PROMPT_VERSION,
+            preprocessing_version="original_ink_v1" if structured else PREPROCESSING_VERSION,
+            prompt_version="answer_json_v2" if structured else PROMPT_VERSION,
             raw_text="\n".join(t for t in texts if t),
             warnings=warnings,
             duration_ms=total_ms,

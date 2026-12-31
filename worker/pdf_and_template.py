@@ -581,7 +581,7 @@ _LABEL_LINE_RE = re.compile(
     r"^\s*(?:(?P<prefix>Q(?:uestion)?|Ans(?:wer)?)\s*\.?\s*)?"
     r"(?P<num>\d+(?:\s*\([a-zA-Z0-9]+\)|[a-zA-Z])?)"
     r"(?:\s*[.):\-])?"
-    r"(?P<cont>\s*(?:\(?\s*(?:continued|cont(?:['’]?d)?\.?)\s*\)?))?"
+    r"(?P<cont>\s*(?:\(?\s*(?:continued|cont(?:['’]?d)?\.?)\s*\)?[.:]?))?"
     r"(?:\s+|$)(?P<rest>.*)$",
     re.IGNORECASE,
 )
@@ -619,12 +619,10 @@ def _resolve_label_match(
         return expected_lookup[canon]
     if f"Q{canon}" in expected_lookup:
         return expected_lookup[f"Q{canon}"]
-    # Avoid matching bare numbers like "10" in math equations unless explicit Q/Ans prefix or exact punctuation
-    if has_explicit_prefix:
-        # e.g., Q3(a) when expected is Q3
-        base_num = re.match(r"^(\d+)", canon)
-        if base_num and base_num.group(1) in expected_lookup:
-            return expected_lookup[base_num.group(1)]
+    # Q3(a) can belong to a parent Q3 when the exam has no separate subparts.
+    base_num = re.match(r"^(\d+)", canon)
+    if base_num and base_num.group(1) in expected_lookup:
+        return expected_lookup[base_num.group(1)]
     return None
 
 
@@ -734,10 +732,11 @@ def map_ordinary_paper_pages(
                         matched = active_label
 
                 if matched is not None:
+                    disconnected = active_label is None
                     active_label = matched
                     header = m["num"] if m else str(region.get("question_label") or matched)
                     cont = bool((m and m["cont"]) or _CONT_ONLY_RE.match(first_line))
-                    if needs_review(matched, header, cont) or region.get("ambiguous"):
+                    if needs_review(matched, header, cont) or (cont and disconnected) or region.get("ambiguous"):
                         ambiguous_labels.add(matched)
                     spans_by_label[matched].append(
                         SuggestedSpanItem(
@@ -798,7 +797,9 @@ def map_ordinary_paper_pages(
                         segments.append((active_label, 0, line_idx, True))
                     cur_label = matched
                     cur_start = line_idx
-                    cur_ambiguous = needs_review(matched, m["num"], is_cont) or (is_cont and active_label is None)
+                    cur_ambiguous = needs_review(matched, m["num"], is_cont) or (
+                        is_cont and active_label is None and not segments
+                    )
                 elif has_prefix:
                     # An unexpected question must not become credit for its neighbour.
                     if cur_label is not None:

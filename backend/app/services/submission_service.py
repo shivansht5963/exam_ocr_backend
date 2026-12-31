@@ -202,6 +202,24 @@ def _to_span_response(sp: AnswerSpan) -> AnswerSpanResponse:
     )
 
 
+async def visual_reviews(db: AsyncSession, school_id: UUID, answer_ids: list[UUID]) -> dict[UUID, list[str]]:
+    """Most recent linked scan per answer. Teacher text edits cannot erase diagram evidence."""
+    if not answer_ids:
+        return {}
+    rows = await db.execute(
+        select(AnswerRevision.answer_id, OcrRun.warnings_json)
+        .join(OcrRun, OcrRun.id == AnswerRevision.linked_ocr_run_id)
+        .where(AnswerRevision.school_id == school_id, OcrRun.school_id == school_id,
+               AnswerRevision.answer_id.in_(answer_ids), OcrRun.answer_id == AnswerRevision.answer_id)
+        .order_by(AnswerRevision.revision_num.desc())
+    )
+    result = {}
+    for aid, warnings in rows:
+        if aid not in result:
+            result[aid] = [w for w in (warnings or []) if isinstance(w, str) and w.startswith("review:")]
+    return result
+
+
 def _to_revision_response(rev: AnswerRevision) -> AnswerRevisionResponse:
     return AnswerRevisionResponse(
         id=rev.id,
@@ -1034,6 +1052,7 @@ async def _load_submission_detail(
         for dec in all_decs:
             decs_by_ans[dec.answer_id].append(to_grade_decision_response(dec))
 
+    reviews = await visual_reviews(db, sub.school_id, answer_ids)
     answer_details: list[AnswerDetailResponse] = []
     for ans in answers:
         eq = eq_by_id.get(ans.exam_question_id)
@@ -1057,6 +1076,7 @@ async def _load_submission_detail(
                 current_decision_id=ans.current_decision_id,
                 etag=ans.etag,
                 spans=spans_by_ans[ans.id],
+                visual_review=reviews.get(ans.id, []),
                 revisions=revs_by_ans[ans.id],
                 drafts=drafts_by_ans[ans.id],
                 decisions=decs_by_ans[ans.id],
@@ -1155,6 +1175,7 @@ async def _load_single_answer_detail(db: AsyncSession, ans: Answer) -> AnswerDet
         current_decision_id=ans.current_decision_id,
         etag=ans.etag,
         spans=[_to_span_response(s) for s in spans],
+        visual_review=(await visual_reviews(db, ans.school_id, [ans.id])).get(ans.id, []),
         revisions=[_to_revision_response(r) for r in revs],
         drafts=[to_grade_draft_response(d) for d in drafts],
         decisions=[to_grade_decision_response(d) for d in decs],

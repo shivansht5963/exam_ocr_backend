@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
@@ -47,6 +48,7 @@ from backend.app.services.groq_client import GroqClient
 from backend.app.services.job_service import enqueue_job, register_job_result_handler
 from backend.app.services.storage_service import StorageBackend
 from backend.app.services.submission_service import (
+    visual_reviews,
     _to_submission_response,
     get_answer_with_access,
     get_submission_with_access,
@@ -144,6 +146,17 @@ async def _collect_forbidden_pii_values(
     return vals
 
 
+async def _check_visual_review(db: AsyncSession, school_id: UUID, ans: Answer, eq: ExamQuestion,
+                               criteria_defs: list[RubricCriterionDef]) -> None:
+    review = (await visual_reviews(db, school_id, [ans.id])).get(ans.id, [])
+    instructions = " ".join([eq.prompt_text or "", *(c.description for c in criteria_defs)])
+    visual_task = re.search(r"\b(?:diagram[s]?|sketch|draw|plot|illustrate|graph[s]?|flowchart)\b",
+                            instructions, re.I)
+    if review or visual_task or ans.mapping_status == MappingStatus.AMBIGUOUS:
+        raise AppError(422, "VISUAL_REVIEW_REQUIRED",
+                       "Check the original scan and score this answer manually using the rubric.")
+
+
 async def grade_answer(
     db: AsyncSession,
     *,
@@ -194,6 +207,8 @@ async def grade_answer(
 
     raw_criteria = eq.criteria_json if eq.criteria_json is not None else ak.criteria_json
     criteria_defs = [RubricCriterionDef.model_validate(c) for c in raw_criteria]
+
+    await _check_visual_review(db, school_id, ans, eq, criteria_defs)
 
     live_req = LiveGradingRequest(
         answer_id=str(ans.id),
@@ -387,6 +402,8 @@ async def _handle_grade_answer_result(
 
     raw_criteria = eq.criteria_json if eq.criteria_json is not None else ak.criteria_json
     criteria_defs = [RubricCriterionDef.model_validate(c) for c in raw_criteria]
+
+    await _check_visual_review(session, job.school_id, ans, eq, criteria_defs)
 
     live_req = LiveGradingRequest(
         answer_id=str(ans.id),
