@@ -1,0 +1,10 @@
+{
+  "base": "unsloth/Qwen3-VL-8B-Instruct-unsloth-bnb-4bit",
+  "revision": "b5b904c3fcdc7541adf2a2bb219b0ed95288c794",
+  "adapter": "exam-ocr-8b-model-v1",
+  "adapter_config_sha256": "3c6edc20cb005270c7cb7314f0e300b81935eebc5fcb8e921d77af38f9048c6b",
+  "adapter_sha256": "0314d6f5288d1de925b05ef982170252b2f9d66e74cd3ba1c096ddaf16b7a9e6",
+  "sample_sha256": "8de94e947965b51673711b7c7844c395ec5548488b2bddc743c81685b92f463c",
+  "max_pixels": 802816,
+  "max_new_tokens": 512
+}
