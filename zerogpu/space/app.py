@@ -8,7 +8,7 @@ import gradio as gr
 import torch
 from PIL import Image, ImageOps
 from peft import PeftModel
-from transformers import AutoConfig, AutoModelForImageTextToText, AutoProcessor, BitsAndBytesConfig
+from transformers import AutoConfig, AutoModelForImageTextToText, AutoProcessor
 
 from verify import verify
 from worker.model_manager import ModelManager
@@ -20,16 +20,25 @@ cfg = verify(ROOT)
 sample = str(ROOT / "science.jpg")
 source = dict(revision=cfg["revision"], trust_remote_code=False)
 processor = AutoProcessor.from_pretrained(cfg["base"], **source)
-quant = AutoConfig.from_pretrained(cfg["base"], **source).quantization_config
+config = AutoConfig.from_pretrained(cfg["base"], **source)
+quant = config.quantization_config
 if hasattr(quant, "to_dict"):
     quant = quant.to_dict()
 if not quant.get("load_in_4bit"):
     raise ValueError("Expected the pinned 4-bit Folio checkpoint")
+# This checkpoint stores NF4 weights only in the language layers. Transformers
+# 5 matches module paths, so the abbreviated "visual" exclusion misses deepstack.
+quant["llm_int8_skip_modules"] = [*quant["llm_int8_skip_modules"], "model.visual"]
+config.quantization_config = quant
 base = AutoModelForImageTextToText.from_pretrained(
     cfg["base"], **source, dtype=torch.bfloat16, device_map="cuda",
-    quantization_config=BitsAndBytesConfig.from_dict(quant), attn_implementation="sdpa",
+    config=config, attn_implementation="sdpa",
 )
-model = PeftModel.from_pretrained(base, str(ROOT / "adapter"), is_trainable=False).eval()
+# Deserialize on the host before the first GPU reservation. PEFT copies into the
+# base layers on ZeroGPU's emulated device. Inference must still run on CUDA.
+model = PeftModel.from_pretrained(
+    base, str(ROOT / "adapter"), is_trainable=False, torch_device="cpu",
+).eval()
 reader = ModelManager(
     model=model, processor=processor, base_model_id=cfg["base"], adapter_id=cfg["adapter"],
     max_pixels=cfg["max_pixels"], max_new_tokens=cfg["max_new_tokens"],
@@ -43,7 +52,8 @@ def transcribe(page: Image.Image):
     """Transcribe one anonymized handwritten page with Folio's trained LoRA."""
     if page is None:
         raise gr.Error("Choose a page or load the sample first.")
-    if not torch.cuda.is_available() or model.device.type != "cuda":
+    if (not torch.cuda.is_available() or model.device.type != "cuda"
+            or not any("lora_A" in name and param.is_cuda for name, param in model.named_parameters())):
         raise gr.Error("The GPU is unavailable. Try again when a slot opens.")
     image = ImageOps.exif_transpose(page).convert("RGB")
     image.thumbnail((3000, 3000))

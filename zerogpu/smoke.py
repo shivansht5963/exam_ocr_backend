@@ -19,6 +19,8 @@ def check(repo_id, page, reference):
     info = HfApi(token=token).space_info(repo_id)
     if not info.private or info.runtime.stage != "RUNNING" or info.runtime.hardware != "zero-a10g":
         raise RuntimeError("Expected a running, private ZeroGPU Space")
+    if info.runtime.raw.get("sha") != info.sha:
+        raise RuntimeError("The latest Space commit has not started yet")
     client = Client(repo_id, token=token, verbose=False, analytics_enabled=False)
     started = monotonic()
     text, summary, stats = client.predict(handle_file(str(page)), api_name="/transcribe")
