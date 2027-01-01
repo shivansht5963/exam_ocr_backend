@@ -72,7 +72,10 @@ async def read_ai_status(
         school_id=principal.school_id,
         settings=settings,
     )
-    from backend.app.services.kaggle_launch import progress
+    if settings.MODAL_PILOT_URL:
+        from backend.app.services.modal_launch import progress
+    else:
+        from backend.app.services.kaggle_launch import progress
 
     return AIStatusResponse(**data, launch_state=await progress(db, principal.school_id, settings, data))
 
@@ -115,6 +118,9 @@ async def start_processing(
     request_id: str = Depends(get_request_id),
 ) -> dict[str, str]:
     """Start a GPU worker for the authenticated school's pending jobs."""
-    from backend.app.services.kaggle_launch import start
+    if settings.MODAL_PILOT_URL:
+        from backend.app.services.modal_launch import start
+    else:
+        from backend.app.services.kaggle_launch import start
 
     return {"message": await start(db, principal, settings, request_id, exam_id=exam_id)}

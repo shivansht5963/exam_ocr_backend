@@ -56,6 +56,19 @@ async def get_current_worker(
     return await authenticate_worker_token(db, token=token)
 
 
+@router.get("/modal-ready", status_code=204)
+async def verify_modal_session(
+    worker: Worker = Depends(get_current_worker),
+    token: str = Depends(get_worker_token),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    if (not settings.modal_pilot_configured or worker.run_version != 0
+            or worker.run_exam_id != settings.MODAL_PILOT_EXAM_ID
+            or worker.run_digest != hash_token(token)):
+        raise AppError(403, "INVALID_PILOT", "A valid pilot session is required.")
+    return Response(status_code=204)
+
+
 @router.get("/ready", status_code=204)
 async def verify_worker(worker: Worker = Depends(get_current_worker)) -> Response:
     """Confirm an authenticated worker without claiming a job or advertising availability."""
@@ -75,6 +88,11 @@ async def claim_worker_job(
     storage: StorageBackend = Depends(get_storage),
     settings: Settings = Depends(get_settings),
 ) -> Any:
+    if worker.run_version == 0 and hash_token(token) != worker.token_hash:
+        from backend.app.services.modal_launch import SKILLS
+        if (not settings.modal_pilot_configured or worker.run_exam_id != settings.MODAL_PILOT_EXAM_ID
+                or not payload.skills or not set(payload.skills).issubset(SKILLS)):
+            raise AppError(403, "PILOT_SCOPE", "The pilot only processes handwriting and page mapping.")
     claimed = await claim_job(
         db,
         worker=worker,
