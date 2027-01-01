@@ -7,6 +7,7 @@ import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from uuid import UUID
 
 from shared.ocr_profile import OCRProfile
 from pydantic import Field, PrivateAttr, field_validator
@@ -161,6 +162,16 @@ class Settings(BaseSettings, OCRProfile):
 
     WORKER_TOKEN: str = "dev-worker-token-local"
     WORKER_TOKEN_HASH: str = ""
+    MODAL_PILOT_URL: str = Field("", pattern=r"^(?:https://[a-z0-9-]+\.modal\.run)?$")
+    MODAL_PILOT_EXAM_ID: UUID | None = None
+    MODAL_PROXY_KEY: str = Field("", repr=False, exclude=True)
+    MODAL_PROXY_SECRET: str = Field("", repr=False, exclude=True)
+
+    @property
+    def modal_pilot_configured(self) -> bool:
+        return bool(self.MODAL_PILOT_URL and self.MODAL_PILOT_EXAM_ID
+                    and self.MODAL_PROXY_KEY and self.MODAL_PROXY_SECRET)
+
     KAGGLE_LAUNCH_ENABLED: bool = False
     KAGGLE_SESSION_ORIGIN: str = Field("", pattern=r"^(https://[a-zA-Z0-9.-]+)?$")
     RAILWAY_GIT_COMMIT_SHA: str = ""
