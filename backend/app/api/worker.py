@@ -88,6 +88,11 @@ async def claim_worker_job(
     storage: StorageBackend = Depends(get_storage),
     settings: Settings = Depends(get_settings),
 ) -> Any:
+    if worker.run_version == -1 and hash_token(token) != worker.token_hash:
+        from backend.app.services.hf_launch import SKILLS
+        if (settings.OCR_PROVIDER != "huggingface" or not worker.run_exam_id
+                or not payload.skills or not set(payload.skills).issubset(SKILLS)):
+            raise AppError(403, "OCR_SCOPE", "This worker can only read handwriting for one exam.")
     if worker.run_version == 0 and hash_token(token) != worker.token_hash:
         from backend.app.services.modal_launch import SKILLS
         if (not settings.modal_pilot_configured or worker.run_exam_id != settings.MODAL_PILOT_EXAM_ID

@@ -595,6 +595,7 @@ async def list_inbox(
         school_id=school_id,
         settings=settings or get_settings(),
     )
+    ai_status_dict["ocr_provider"] = (settings or get_settings()).OCR_PROVIDER
     return InboxResponse(
         items=items,
         next_cursor=next_cursor,

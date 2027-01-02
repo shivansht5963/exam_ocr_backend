@@ -458,6 +458,8 @@ async def claim_job(
     requested_skills = set(skills) if skills else set(TaskKind)
     effective_skills = [k for k in TaskKind if k in worker_allowed and k in requested_skills]
 
+    if worker.run_version == -1 and exam_id and worker.run_exam_id == exam_id:
+        worker.run_until = now + timedelta(minutes=5)
     lease_token = generate_opaque_token(24)
     lease_until = now + timedelta(seconds=LEASE_DURATION_SECONDS)
     dialect_name = session.get_bind().dialect.name
@@ -674,6 +676,8 @@ async def heartbeat_job(
     )
     if job.status == JobStatus.CLAIMED:
         job.status = JobStatus.RUNNING
+    if worker.run_version == -1:
+        worker.run_until = now + timedelta(minutes=5)
     job.lease_until = now + timedelta(seconds=LEASE_DURATION_SECONDS)
     job.updated_at = now
     worker.last_heartbeat_at = now
@@ -849,6 +853,22 @@ async def fail_job(
 
     worker.last_heartbeat_at = now
     requeued = False
+
+    # A shared GPU outage is not a failed student answer. Pause this run without
+    # consuming the job's retry budget. Only the server's scoped HF session can do this.
+    if worker.run_version == -1 and req.error_code in {"HF_QUOTA", "HF_PAUSED", "HF_LIMIT"}:
+        job.attempts = max(0, job.attempts - 1)
+        job.status = JobStatus.QUEUED
+        job.available_at = now
+        job.lease_token = job.lease_until = job.worker_id = None
+        job.error_code = req.error_code
+        job.error_message = "OCR paused. The page is saved for the next run."
+        job.updated_at = now
+        await write_audit_log(session, school_id=job.school_id, actor_type="WORKER",
+            actor_id=worker.id, action="OCR_PAUSED", resource_type="ai_jobs",
+            resource_id=job.id, reason=job.error_code, request_id=request_id)
+        await session.commit()
+        return job, True
 
     if req.retryable and job.attempts < job.max_attempts:
         backoff_seconds = RETRY_BACKOFF_SECONDS.get(

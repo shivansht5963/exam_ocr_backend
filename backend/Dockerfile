@@ -11,14 +11,14 @@ RUN apt-get update && \
     apt-get install -y --no-install-recommends ca-certificates && \
     rm -rf /var/lib/apt/lists/*
 
-# Install lightweight web service dependencies only (zero torch/transformers/opencv)
+# Install web and image geometry dependencies without torch or transformers
 COPY backend/requirements.txt /app/backend/requirements.txt
 RUN pip install --upgrade pip && \
     pip install -r /app/backend/requirements.txt
 
 COPY shared /app/shared
 COPY backend /app/backend
-COPY worker/kaggle /app/worker/kaggle
+COPY worker /app/worker
 
 RUN useradd --create-home --shell /bin/bash appuser && \
     mkdir -p /app/local_storage && \

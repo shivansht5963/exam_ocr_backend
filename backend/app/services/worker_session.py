@@ -58,7 +58,7 @@ async def bind_or_retire(maker, cfg):
     live = Worker.run_until > datetime.now(timezone.utc)
     async with maker() as db:
         worker = await db.scalar(select(Worker).where(identity, live, Worker.is_active.is_(True)))
-        if not worker or not worker.run_id or not worker.run_version:
+        if not worker or not worker.run_id or not worker.run_version or worker.run_version < 0:
             return 45
         run = SessionRun(worker.run_version, worker.run_id)
         worker_id = worker.id

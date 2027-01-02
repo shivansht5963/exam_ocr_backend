@@ -59,6 +59,9 @@ class ActiveWorkerSummary(BaseModel):
 
 class AIStatusResponse(BaseModel):
     launch_state: str = "idle"
+    ocr_provider: str = "kaggle"
+    launch_message: str | None = None
+    kaggle_fallback: bool = False
     workers_online: int
     active_workers: list[ActiveWorkerSummary] = Field(default_factory=list)
     queue_depth: int

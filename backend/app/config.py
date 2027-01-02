@@ -162,6 +162,19 @@ class Settings(BaseSettings, OCRProfile):
 
     WORKER_TOKEN: str = "dev-worker-token-local"
     WORKER_TOKEN_HASH: str = ""
+    OCR_PROVIDER: Literal["kaggle", "huggingface"] = "kaggle"
+    HF_TOKEN: str = Field("", repr=False, exclude=True)
+    HF_SPACE_ID: str = Field("shivanshtiwari907/folio-handwriting-lab",
+                             pattern=r"^[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+$")
+    HF_BASE_REVISION: str = Field("b5b904c3fcdc7541adf2a2bb219b0ed95288c794", pattern=r"^[0-9a-f]{40}$")
+    HF_ADAPTER_SHA256: str = Field("0314d6f5288d1de925b05ef982170252b2f9d66e74cd3ba1c096ddaf16b7a9e6",
+                                   pattern=r"^[0-9a-f]{64}$")
+    HF_LOOPBACK_PORT: int = Field(8000, ge=1, le=65535)
+    HF_OCR_TIMEOUT: int = Field(180, ge=30, le=300)
+    HF_MAX_CALLS: int = Field(12, ge=1, le=40)
+    HF_MIN_SECONDS: int = Field(90, ge=1, le=300)
+    HF_ALLOW_KAGGLE_FALLBACK: bool = True
+
     MODAL_PILOT_URL: str = Field("", pattern=r"^(?:https://[a-z0-9-]+\.modal\.run)?$")
     MODAL_PILOT_EXAM_ID: UUID | None = None
     MODAL_PROXY_KEY: str = Field("", repr=False, exclude=True)

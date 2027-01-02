@@ -88,6 +88,7 @@ async def test_health_and_request_id(client: httpx.AsyncClient):
     assert resp.headers["cache-control"] == "no-store"
     assert body["flags"] == {
         "question_banks": True, "handwriting_profiles": True,
+        "hf_ocr_configured": False,
         "kaggle_launch_configured": False, "kaggle_archive_configured": False,
     }
 

@@ -38,6 +38,7 @@ async def health_check(
         schema_ready=schema_ready,
         cloud_ai_enabled=settings.cloud_configured,
         flags={
+            "hf_ocr_configured": settings.OCR_PROVIDER == "huggingface" and bool(settings.HF_TOKEN),
             "kaggle_launch_configured": settings.kaggle_launch_configured,
             "kaggle_archive_configured": settings.kaggle_archive_configured,
             "question_banks": bool(settings.ENABLE_QUESTION_BANKS),

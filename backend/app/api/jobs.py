@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, status
+from fastapi import APIRouter, Body, Depends, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.api.deps import Principal, get_current_principal, get_db, get_request_id
@@ -72,12 +73,15 @@ async def read_ai_status(
         school_id=principal.school_id,
         settings=settings,
     )
+    if settings.OCR_PROVIDER == "huggingface":
+        from backend.app.services import hf_launch
+        return AIStatusResponse(**data, **await hf_launch.status(db, principal.school_id, settings, data))
     if settings.MODAL_PILOT_URL:
         from backend.app.services.modal_launch import progress
     else:
         from backend.app.services.kaggle_launch import progress
 
-    return AIStatusResponse(**data, launch_state=await progress(db, principal.school_id, settings, data))
+    return AIStatusResponse(**data, ocr_provider="modal" if settings.MODAL_PILOT_URL else "kaggle", launch_state=await progress(db, principal.school_id, settings, data))
 
 
 @router.post(
@@ -111,6 +115,8 @@ async def retry_failed_job(
 
 @router.post("/ai/start", status_code=202)
 async def start_processing(
+    request: Request,
+    provider: Literal["kaggle"] | None = None,
     exam_id: UUID | None = None,
     principal: Principal = Depends(get_current_principal),
     db: AsyncSession = Depends(get_db),
@@ -118,6 +124,11 @@ async def start_processing(
     request_id: str = Depends(get_request_id),
 ) -> dict[str, str]:
     """Start a GPU worker for the authenticated school's pending jobs."""
+    if settings.OCR_PROVIDER == "huggingface":
+        from backend.app.services import hf_launch
+        message = await hf_launch.start(db, principal, settings, request_id,
+            request.app.state.session_maker, exam_id, provider)
+        return {"message": message}
     if settings.MODAL_PILOT_URL:
         from backend.app.services.modal_launch import start
     else:

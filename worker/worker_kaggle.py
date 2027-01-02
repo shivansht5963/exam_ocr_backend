@@ -548,6 +548,9 @@ class KaggleWorkerRunner:
             else:
                 res = reused or self.model_manager.transcribe_handwriting(cpath)
                 warnings.extend(res.warnings)
+                inspect = getattr(self.model_manager, "review_ink", None)
+                if inspect and job.kind == TaskKind.OCR_HANDWRITING:
+                    warnings.extend(f"review:{part}:{flag}" for flag in inspect(cpath))
             texts.append(res.raw_text)
             total_ms += res.duration_ms
             retry_used = retry_used or res.retry_used

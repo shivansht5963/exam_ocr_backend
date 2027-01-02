@@ -21,6 +21,9 @@ SENSITIVE_KEYS: frozenset[str] = frozenset(
         "jwt",
         "api_key",
         "groq_api_key",
+        "hf_token",
+        "modal_proxy_key",
+        "modal_proxy_secret",
         "url",
         "signed_url",
         "upload_url",
@@ -44,13 +47,14 @@ _PRESIGN_QUERY_RE = re.compile(
     re.IGNORECASE,
 )
 _KV_SECRET_RE = re.compile(
-    r"(?i)\b(password|secret|token|authorization|transcript_text|raw_text|signed_url|upload_url|access_url)\s*([=:])\s*([^\s,;\"']+|\"[^\"]*\"|'[^']*')"
+    r"(?i)\b(password|secret|token|hf_token|groq_api_key|modal_proxy_key|modal_proxy_secret|authorization|transcript_text|raw_text|signed_url|upload_url|access_url)\s*([=:])\s*([^\s,;\"']+|\"[^\"]*\"|'[^']*')"
 )
 
 
 def redact_text(value: str) -> str:
     """Scrub secrets, JWTs, signed URLs, and raw transcript/password kv pairs from text."""
     s = _BEARER_RE.sub(r"\1[REDACTED]", value)
+    s = re.sub(r"\b(?:hf_|gsk_|folio_run_)[A-Za-z0-9_-]{8,}", "[REDACTED]", s)
     s = _JWT_RE.sub("[REDACTED_JWT]", s)
     s = _LOCAL_STORAGE_TOKEN_RE.sub(r"\1[REDACTED_TOKEN]", s)
     s = _PRESIGN_QUERY_RE.sub("[REDACTED_SIGNED_URL]", s)
@@ -102,6 +106,8 @@ class RedactingFilter(logging.Filter):
 
 def configure_logging(level: str = "INFO") -> None:
     """Install root logging configuration with RedactingFilter attached."""
+    for noisy in ("httpx", "httpx2", "gradio_client"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
     root = logging.getLogger()
     numeric_level = getattr(logging, level.upper(), logging.INFO)
     root.setLevel(numeric_level)
